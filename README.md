@@ -4,6 +4,8 @@
 
 KONTRA is a plugin that plays Kontakt and UVI / Falcon sample libraries, aiming to sound and behave like the originals and then to do more.
 
+> **Fork note:** this branch (`ggd-drum-optimized`) is a personal Linux/Fedora fork with GGD/OKW fixes, dedicated single-kit plugin entries, a PunkBass keyboard option, and script-performance improvements. See [Fork addendum](#fork-addendum-ggd--single-kit-linux-fork) at the end of this README. No library content is bundled.
+
 <!-- derpcat-support -->
 <p align="center">
   <a href="https://www.patreon.com/checkout/derpcatmusic?rid=9896858">
@@ -61,3 +63,81 @@ Every change arrives as a pull request whose title says what changed in plain wo
 [Contribute](CONTRIBUTING.md)
 
 [Apache-2.0](LICENSE). Bring your own legally usable libraries; purchase alone may not authorize third-party playback. Parser redistribution rights remain unresolved. Independent of NI/UVI. [Legal details](docs/LEGAL.md).
+
+## Fork addendum: GGD / single-kit Linux fork
+
+This fork (`tylorismusic-commits/KONTRA`, branch `ggd-drum-optimized`) exists to make GGD and related Kontakt libraries reliable for day-to-day use on Fedora/Linux, while keeping the upstream project intact for fixes that belong there.
+
+### Why this fork exists
+
+The upstream project is an excellent general-purpose sampler, but GGD Modern & Massive and the One Kit Wonder libraries exposed several host-, UI-, and engine-level problems on Linux, and dedicated single-kit launchers/plugin identities were needed for a DAW workflow. This fork:
+
+- Fixes GGD/OKW behavior without modifying or redistributing any library files.
+- Gives each installed kit its own CLAP/VST3 identity and standalone launcher, so kits are easy to find and run side by side.
+- Optimizes CPU-heavy kit scripting and graphics for large libraries.
+- Packages a repeatable source-build + install workflow that works on Fedora's older glibc instead of relying on binaries built on Arch.
+
+The core, generally useful fixes are also proposed upstream in [DerpcatMusic/KONTRA PR #1617](https://github.com/DerpcatMusic/KONTRA/pull/1617). The personal per-kit entries and Fedora scripts stay on this fork branch.
+
+### What is changed
+
+- **GGD/OKW fixes:** OKW XY fader dragging, Modern & Massive kit-lock persistence across snapshot recall, mode-1 array Data-folder/sigil handling, OKW/Pop Punk bus-compressor and fader/wheel translation, parallel bus latency alignment, and restored multi-part rack header order.
+- **Single-kit UX:** Save preset button in single-library mode, Rename/Delete controls in the Save sheet, resizable kit windows with consistent face scaling, and optional `"keyboard": true` to pin the on-screen piano keyboard along the bottom.
+- **Graphics:** larger GPU image atlas (8192), decoded pictures capped at 2× device pixels, exact affine picture geometry for resized kit art and OKW overlays, and smoother picture handling while resizing.
+- **Standalone / host:** persistent standalone BPM with wheel/arrow and editable tempo controls; CLAP/VST3 note-name reporting (including VST3 drum pitch names); corrected duplicate CLAP MIDI ports.
+- **Performance:** hot-path script host dispatch for `allow_group`/`disallow_group`/`set_event_par_arr(...ALLOW_GROUP)`, cutting per-note kit-script callback time substantially for dense drum patterns.
+- **Dedicated entries:** separate CLAP/VST3 plugins and standalone launchers for `GGD Modern & Massive`, `GGD Nu Metal`, `GGD Aggressive Rock`, `GGD Pop Punk`, `GGD Architects`, and `PunkBass`, each with its own config profile under `~/.config/kontra-v3/`.
+- **DecentSampler:** tolerant XML attribute parsing (accepts missing whitespace between attributes) with UTF-8 preserved.
+- **Fedora build workflow:** `build-ggd-linux.sh` builds all plugin entries + standalone; `create-ggd-entries.sh` writes per-kit JSON configs, wrappers, and `.desktop` launchers. No samples, artwork, `.nki`, snapshots, or other library content is included.
+
+### How to use it
+
+Installed kits are configured only by local paths in `~/.config/kontra-v3/*.json`; the sample libraries themselves must already be on the machine.
+
+Example config (`~/.config/kontra-v3/punkbass.json`):
+
+```json
+{
+  "name": "PunkBass",
+  "instrument": "/path/to/PunkBass/Instruments/PunkBass.nki",
+  "library": "/path/to/PunkBass",
+  "keyboard": true
+}
+```
+
+`keyboard` is optional and defaults to `false`; set it to `true` to keep the on-screen keyboard pinned at the bottom in standalone/single-kit mode.
+
+Build the plugins and standalone app from this checkout (Linux):
+
+```sh
+# toolchain once: Rust + cargo-moose are needed
+bash ./build-ggd-linux.sh ../kontra-build/KONTRA-linux-x86_64-new
+mv ../kontra-build/KONTRA-linux-x86_64-new ../kontra-build/KONTRA-linux-x86_64
+(cd ../kontra-build/KONTRA-linux-x86_64 && bash ./install.sh)
+```
+
+Then create the per-kit configs/launchers (safe to rerun; add `--force-config` to rewrite default paths):
+
+```sh
+KONTRA_BIN="$PWD/../kontra-build/KONTRA-linux-x86_64/KONTRA" bash ./create-ggd-entries.sh
+```
+
+On Fedora, use the packaged bundle (source archive + `setup-fedora.sh` + `create-ggd-entries.sh` + `configs/`):
+
+1. Install build dependencies listed in the bundle's `README-FEDORA.md`.
+2. Run `bash ./setup-fedora.sh`; it extracts, builds, installs CLAP/VST3 bundles into `~/.clap` and `~/.vst3`, installs the standalone app, copies config templates if missing, and writes desktop launchers.
+3. Edit the paths in `~/.config/kontra-v3/{modern-massive,nu-metal,aggressive-rock,pop-punk,architects,punkbass}.json` to match the library locations.
+4. Rescan plugins in the DAW and look for the individual kit names, or launch a kit from the application menu / wrapper such as `~/.local/bin/kontra-punkbass`.
+
+Standalone usage without a launcher:
+
+```sh
+kontra --single ~/.config/kontra-v3/nu-metal.json
+```
+
+Notes:
+
+- `build-ggd-linux.sh` builds each plugin entry in its own cargo invocation (building all at once would unify feature flags into `kontra-plugin` and duplicate exported symbols).
+- Changing branch: `ggd-drum-optimized` is the full fork (entries + scripts + fixes); `upstream-fixes` is the trimmed branch used for PR #1617.
+- AXURE GMP was evaluated but is not shipped: its DecentSampler `<note>` keyswitch group-enable bindings are not yet supported, so a note stacks artics/voices. The tolerant DecentSampler parser remains available.
+
