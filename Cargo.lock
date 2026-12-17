@@ -1705,6 +1705,7 @@ dependencies = [
  "png",
  "raw-window-handle",
  "rfd 0.17.2",
+ "serde_json",
 ]
 
 [[package]]
