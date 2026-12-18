@@ -940,6 +940,15 @@ impl Engine {
 
     fn output_channel(&self, group: i32, generic: i32) -> Option<i32> {
         let Ok(g) = usize::try_from(group) else {
+            if let Some((bus, _)) = crate::Plan::bus_route(-1, generic)
+                && let Some(state) = self.buses.get(bus)
+            {
+                return Some(match state.output {
+                    0 => -1,
+                    ir::Bus::BYPASS_INSERTS => -2,
+                    n => i32::from(n),
+                });
+            }
             return self.plan.bus_output_par(generic);
         };
         let group = self.groups.get(g)?;
@@ -961,8 +970,18 @@ impl Engine {
             _ => None,
         };
         let Ok(g) = usize::try_from(group) else {
-            return self.building
-                && std::sync::Arc::make_mut(&mut self.plan).route_bus(value, generic);
+            let Some((bus, stem)) = crate::Plan::bus_route(value, generic) else {
+                return false;
+            };
+            if self.building {
+                let _ = std::sync::Arc::make_mut(&mut self.plan).route_bus(value, generic);
+            }
+            if let Some(state) = self.buses.get_mut(bus) {
+                state.output = stem;
+                state.to_main = stem != ir::Bus::BYPASS_INSERTS;
+                return true;
+            }
+            return false;
         };
         if let Some(bus) = bus {
             return match self.groups.get_mut(g) {

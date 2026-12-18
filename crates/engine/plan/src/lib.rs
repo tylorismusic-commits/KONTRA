@@ -1516,22 +1516,27 @@ impl Plan {
     /// `$ENGINE_PAR_OUTPUT_CHANNEL` does. False for no such bus or stem.
     /// The engine takes it only while it builds: a stem is graph shape.
     pub fn route_bus(&mut self, value: i32, generic: i32) -> bool {
-        let stem = match value {
-            -2 => Some(ir::Bus::BYPASS_INSERTS),
-            -1 => Some(0),
-            v => u8::try_from(v).ok().filter(|&s| s < Self::STEMS),
+        let Some((b, stem)) = Self::bus_route(value, generic) else {
+            return false;
         };
-        match (
-            stem,
-            Self::bus_at(generic).and_then(|b| self.buses.get_mut(b)),
-        ) {
-            (Some(stem), Some(bus)) => {
-                bus.output = stem;
-                bus.to_main = stem != ir::Bus::BYPASS_INSERTS;
-                true
-            }
-            _ => false,
-        }
+        let Some(bus) = self.buses.get_mut(b) else {
+            return false;
+        };
+        bus.output = stem;
+        bus.to_main = stem != ir::Bus::BYPASS_INSERTS;
+        true
+    }
+
+    /// Bus index and stem addressed by `$ENGINE_PAR_OUTPUT_CHANNEL` `value` on
+    /// the bus `generic` names, or `None` if either is out of range.
+    #[must_use]
+    pub fn bus_route(value: i32, generic: i32) -> Option<(usize, u8)> {
+        let stem = match value {
+            -2 => ir::Bus::BYPASS_INSERTS,
+            -1 => 0,
+            v => u8::try_from(v).ok().filter(|&s| s < Self::STEMS)?,
+        };
+        Some((Self::bus_at(generic)?, stem))
     }
 
     /// The stem the bus `generic` addresses plays on, -1 for the main, -2 for bypass insert FX.

@@ -191,7 +191,11 @@ impl Engine {
 
 /// Script time a load runs ahead of the audio ([`Engine::run_load_waits`]).
 // ponytail: a fixed window; a load chain needing more goes on in blocks.
-const LOAD_WINDOW_SECONDS: f64 = 0.25;
+// OKW's large `on persistence_changed` takes a little over half a second of
+// script wait time to reach its `$INST_LOADED := 1`; finishing it while the
+// load still holds the engine keeps UI callbacks live even when a host
+// suspends audio processing after load.
+const LOAD_WINDOW_SECONDS: f64 = 1.5;
 
 /// The writes to cells in `range`, of `saved` sorted by cell.
 fn in_range<'a, T>(saved: &'a [(u32, T)], range: &std::ops::Range<u32>) -> &'a [(u32, T)] {

@@ -1736,6 +1736,40 @@ fn a_script_routes_a_bus_to_another_output() {
     }
 }
 
+/// Moving a bus to another output stem after init (`on note` / UI callback,
+/// as OKW's mixer menu does) takes effect without rebuilding the engine.
+#[test]
+fn a_script_moves_a_bus_to_another_output_after_init() {
+    use kontra_engine::Bus;
+    let mut store = Store::new(StoreConfig::DEFAULT).unwrap();
+    let mut plan = Plan::new(vec![zone(&mut store, 0.5, 0)], 16);
+    plan.buses.push(Bus {
+        name: "Room".into(),
+        ..plan.buses[0].clone()
+    });
+    let script = kontra_ksp::compile(
+        "on note
+            set_engine_par($ENGINE_PAR_OUTPUT_CHANNEL, $NI_BUS_OFFSET, 0, -1, -1)
+            set_engine_par($ENGINE_PAR_OUTPUT_CHANNEL, 2, -1, -1, $NI_BUS_OFFSET)
+        end on",
+        &[],
+    )
+    .unwrap();
+    plan.scripts = vec![kontra_host::script::plan(&script, &[], &[])];
+    let mut e = Engine::new(Arc::new(plan), store.client(), RATE);
+    let mut bufs = vec![vec![[0.0_f32; 2]; 4096]; 3];
+    let mut outs: Vec<&mut [[f32; 2]]> = bufs.iter_mut().map(Vec::as_mut_slice).collect();
+    e.process_multi(&mut outs, &[on(60)]);
+    let last: Vec<f32> = bufs.iter().map(|b| b.last().unwrap()[0]).collect();
+    for (n, &l) in last.iter().enumerate() {
+        if n == 2 {
+            assert!((l - 0.5).abs() < 1e-3, "stem {n}: {last:?}");
+        } else {
+            assert!(l.abs() < 1e-6, "stem {n} silent: {last:?}");
+        }
+    }
+}
+
 /// A group's output channel (`$ENGINE_PAR_OUTPUT_CHANNEL` 1..15) routes its
 /// voices directly to that stereo output stem, and -1 back to the main bus;
 /// Modern & Massive's per-mic output selectors use this.

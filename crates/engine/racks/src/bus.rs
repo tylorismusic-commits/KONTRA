@@ -23,6 +23,9 @@ pub struct Reroute {
     swapped: bool,
     /// The bus's own mute, given back after the swap.
     muted: bool,
+    /// Live destination the bus takes when the new graph swaps in.
+    target_output: u8,
+    target_to_main: bool,
 }
 
 /// How long a moving bus fades before its graph swaps: eight time constants
@@ -35,12 +38,16 @@ impl Reroute {
     #[must_use]
     pub fn new(plan: &plan::Plan, rate: u32, bus: usize) -> Box<Self> {
         let span = MAX_SPAN as usize;
+        let (target_output, target_to_main) = plan.buses.get(bus)
+            .map_or((0, true), |b| (b.output, b.to_main && b.output != ir::Bus::BYPASS_INSERTS));
         Box::new(Self {
             bus,
             graph: GraphRuntime::lowered(plan, rate, span, &plan.impulses),
             left: 0,
             swapped: false,
             muted: false,
+            target_output,
+            target_to_main,
         })
     }
 
@@ -95,6 +102,8 @@ impl Reroute {
         r.swapped = true;
         if let Some(b) = buses.get_mut(r.bus) {
             b.muted = r.muted;
+            b.output = r.target_output;
+            b.to_main = r.target_to_main;
         }
     }
 
@@ -129,6 +138,8 @@ pub struct BusState {
     send_levels: Box<[Option<f32>]>,
     send_smooth: f32,
     pub to_main: bool,
+    /// Output stem this bus feeds (0 main, 1..15 stems, `BYPASS_INSERTS` = unrouted).
+    pub output: u8,
     pub mix: Box<[[f32; 2]]>,
     /// A send's scale at each frame of the span, where an oscillator moves it.
     pub scales: Box<[f32]>,
@@ -335,6 +346,7 @@ impl BusState {
             send_smooth: bus_send_smooth_coef(rate),
             sends: b.sends.clone().into(),
             to_main: b.to_main,
+            output: b.output,
             mix: vec![[0.0; 2]; MAX_SPAN as usize].into(),
             scales: vec![1.0; MAX_SPAN as usize].into(),
             peak: [0.0; 2],

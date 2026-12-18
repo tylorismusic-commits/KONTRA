@@ -124,6 +124,9 @@ pub struct GraphRuntime {
     dirty_count: usize,
     max_frames: usize,
     has_group_inputs: bool,
+    /// Graph was lowered from a standard plan, so instrument-bus outputs are
+    /// routed from live `BusState` stems instead of fixed compiled edges.
+    lowered: bool,
 }
 
 impl GraphRuntime {
@@ -140,7 +143,7 @@ impl GraphRuntime {
             .into_iter()
             .map(|n| usize::from(n.0))
             .collect();
-        Ok(Self::compile(graph, order, rate, max_frames, impulses))
+        Ok(Self::compile(graph, order, rate, max_frames, impulses, false))
     }
 
     /// `plan`'s buses as a graph ([`lower`]). Its nodes are already in
@@ -155,7 +158,7 @@ impl GraphRuntime {
     ) -> Self {
         let graph = lower(plan);
         let order = (0..graph.nodes.len()).collect();
-        Self::compile(&graph, order, rate, max_frames, impulses)
+        Self::compile(&graph, order, rate, max_frames, impulses, true)
     }
 
     fn compile(
@@ -164,6 +167,7 @@ impl GraphRuntime {
         rate: u32,
         max_frames: usize,
         impulses: &[Option<Response>],
+        lowered: bool,
     ) -> Self {
         let node_count = graph.nodes.len();
         let mut outgoing: Vec<Vec<CompiledEdge>> = (0..node_count).map(|_| Vec::new()).collect();
@@ -274,6 +278,7 @@ impl GraphRuntime {
             dirty_count: 0,
             max_frames,
             has_group_inputs,
+            lowered,
         }
     }
 
@@ -446,7 +451,19 @@ impl GraphRuntime {
                 let bus = *bus;
                 if let Some(b) = buses.as_mut() {
                     bus::run(b.buses, bus, b.live, b.taps, b.rate, len);
-                    self.route_bus(idx, b.buses.get(bus), len);
+                    if self.lowered {
+                        if let Some(state) = b.buses.get(bus)
+                            && state.to_main
+                            && let Some(out) = outputs
+                                .get_mut(usize::from(state.output))
+                                .and_then(|slice| slice.get_mut(..len))
+                            && let Some(mix) = state.mix.get(..len)
+                        {
+                            add_stereo(out, mix, 1.0);
+                        }
+                    } else {
+                        self.route_bus(idx, b.buses.get(bus), len);
+                    }
                 }
                 continue;
             }
