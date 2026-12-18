@@ -1,6 +1,6 @@
 //! Dedicated "GGD Modern & Massive" plugin identity over the KONTRA shell.
-use moose::prelude::*;
 use kontra_plugin::{KontraParams, SinglePlugin};
+use moose::prelude::*;
 
 pub struct ModernMassiveProfile;
 

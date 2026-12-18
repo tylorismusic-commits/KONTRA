@@ -38,7 +38,6 @@ impl Channel {
     fn names(&self) -> Names {
         lock(&self.0).names.clone()
     }
-
 }
 
 /// The plugin's host-thread hooks.

@@ -132,9 +132,8 @@ fn read(
         .or_else(|| {
             let data = data?;
             let name = path.to_str()?;
-            let found = kontra_format::paths::resolve_case_insensitive_bounded(
-                data, data, name, None,
-            )?;
+            let found =
+                kontra_format::paths::resolve_case_insensitive_bounded(data, data, name, None)?;
             bounded(&found)
         })
         .or_else(|| {
@@ -318,8 +317,8 @@ pub(super) fn answer(
         return reply;
     }
     if request.midi.is_some() {
-        let smf =
-            read(saves, rc, data, request.path.as_str()).and_then(|b| kontra_engine::midi_file::read(&b));
+        let smf = read(saves, rc, data, request.path.as_str())
+            .and_then(|b| kontra_engine::midi_file::read(&b));
         reply.loaded = smf.as_ref().map(|_| (Vec::new(), Vec::new()));
         reply.midi = smf;
         return reply;

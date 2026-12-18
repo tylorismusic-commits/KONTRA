@@ -143,7 +143,9 @@ impl GraphRuntime {
             .into_iter()
             .map(|n| usize::from(n.0))
             .collect();
-        Ok(Self::compile(graph, order, rate, max_frames, impulses, false))
+        Ok(Self::compile(
+            graph, order, rate, max_frames, impulses, false,
+        ))
     }
 
     /// `plan`'s buses as a graph ([`lower`]). Its nodes are already in

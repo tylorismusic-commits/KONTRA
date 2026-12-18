@@ -2485,21 +2485,53 @@ mod lifecycle_memo_tests {
 
         // With value=1 (frame 1 opaque): inside inset rect (14..94, 22..62) hits; outside misses.
         assert!(
-            hit_test_alpha(&tree, PageRef(0), 1.0, &pics, Vec2::new(50.0, 40.0), GeometryMode::Snapped).is_some(),
+            hit_test_alpha(
+                &tree,
+                PageRef(0),
+                1.0,
+                &pics,
+                Vec2::new(50.0, 40.0),
+                GeometryMode::Snapped
+            )
+            .is_some(),
             "active frame 1 must hit inside authored+inset rect"
         );
         assert!(
-            hit_test_alpha(&tree, PageRef(0), 1.0, &pics, Vec2::new(12.0, 40.0), GeometryMode::Snapped).is_none(),
+            hit_test_alpha(
+                &tree,
+                PageRef(0),
+                1.0,
+                &pics,
+                Vec2::new(12.0, 40.0),
+                GeometryMode::Snapped
+            )
+            .is_none(),
             "inset must shift hit-test left edge from 10 to 14"
         );
         assert!(
-            hit_test_alpha(&tree, PageRef(0), 1.0, &pics, Vec2::new(120.0, 40.0), GeometryMode::Snapped).is_none(),
+            hit_test_alpha(
+                &tree,
+                PageRef(0),
+                1.0,
+                &pics,
+                Vec2::new(120.0, 40.0),
+                GeometryMode::Snapped
+            )
+            .is_none(),
             "must NOT hit out to meta.size width 200"
         );
         // With value=0 (frame 0 transparent): StripMode selects frame 0 -> misses!
         tree.widgets[0].value = Some(model::Value::Integer(0));
         assert!(
-            hit_test_alpha(&tree, PageRef(0), 1.0, &pics, Vec2::new(50.0, 40.0), GeometryMode::Snapped).is_none(),
+            hit_test_alpha(
+                &tree,
+                PageRef(0),
+                1.0,
+                &pics,
+                Vec2::new(50.0, 40.0),
+                GeometryMode::Snapped
+            )
+            .is_none(),
             "dynamic StripMode frame 0 is transparent and must miss"
         );
     }

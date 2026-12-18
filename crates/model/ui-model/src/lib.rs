@@ -1677,7 +1677,10 @@ mod tests {
         let order = ui.draw_order(PageRef(0));
         let browser = order.iter().position(|w| w.0 == 3).unwrap();
         let label = order.iter().position(|w| w.0 == 2).unwrap();
-        assert!(browser > label, "file selector is above full-page wallpaper labels: {order:?}");
+        assert!(
+            browser > label,
+            "file selector is above full-page wallpaper labels: {order:?}"
+        );
         ui.widgets[2].rect = Rect::new(0, 0, 20, 20);
         ui.widgets.push(Widget::new(
             "small_label",
@@ -1688,7 +1691,10 @@ mod tests {
         let order = ui.draw_order(PageRef(0));
         let browser = order.iter().position(|w| w.0 == 3).unwrap();
         let small = order.iter().position(|w| w.0 == 4).unwrap();
-        assert!(browser < small, "ordinary labels keep their native priority above file selectors: {order:?}");
+        assert!(
+            browser < small,
+            "ordinary labels keep their native priority above file selectors: {order:?}"
+        );
     }
 
     #[test]

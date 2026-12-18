@@ -4,7 +4,8 @@
 
 fn has_flag(args: &[String], flag: &str) -> bool {
     let prefix = format!("{flag}=");
-    args.iter().any(|arg| arg == flag || arg.starts_with(&prefix))
+    args.iter()
+        .any(|arg| arg == flag || arg.starts_with(&prefix))
 }
 
 fn standalone_args(
@@ -79,7 +80,12 @@ fn main() {
     let env_sample_rate_set = std::env::var_os("MOOSE_STANDALONE_SAMPLE_RATE").is_some();
     let env_buffer_set = std::env::var_os("MOOSE_STANDALONE_BUFFER").is_some();
     let (args, _single) = take_single_arg(std::env::args().collect());
-    let args = standalone_args(args, env_bus_layout_set, env_sample_rate_set, env_buffer_set);
+    let args = standalone_args(
+        args,
+        env_bus_layout_set,
+        env_sample_rate_set,
+        env_buffer_set,
+    );
     moose_standalone::run_with_args::<kontra_plugin::PluginShell, _>(
         moose_standalone::Defaults::default(),
         args,
@@ -158,7 +164,8 @@ mod tests {
         ]);
         assert_eq!(args, vec!["kontra", "--headless"]);
         assert_eq!(single.as_deref(), Some("/libs/Kit.nki"));
-        let (args, single) = take_single_arg(vec!["kontra".to_owned(), "--single=cfg.json".to_owned()]);
+        let (args, single) =
+            take_single_arg(vec!["kontra".to_owned(), "--single=cfg.json".to_owned()]);
         assert_eq!(args, vec!["kontra"]);
         assert_eq!(single.as_deref(), Some("cfg.json"));
     }

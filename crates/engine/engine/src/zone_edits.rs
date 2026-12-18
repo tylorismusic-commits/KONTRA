@@ -211,9 +211,10 @@ impl Engine {
             // it in the same build simply clears the flag again. Originally
             // purged groups still record the eviction so the host wakes them.
             let in_dormant = self.plan.dormant.iter().any(|d| d.group == group);
-            let selecting = self.running.context.is_some_and(|c| {
-                c.kind() == crate::script::Kind::PersistenceChanged
-            });
+            let selecting = self
+                .running
+                .context
+                .is_some_and(|c| c.kind() == crate::script::Kind::PersistenceChanged);
             if !(selecting && !in_dormant && !self.is_group_evicted(group)) {
                 evict_group_from_plan(Arc::make_mut(&mut self.plan), group);
                 self.set_group_evicted(group, true);

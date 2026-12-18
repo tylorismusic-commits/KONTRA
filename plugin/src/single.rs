@@ -60,7 +60,8 @@ fn discover() -> Resolved {
         .or_else(arg_single);
     if let Some(raw) = direct {
         let value = raw.trim();
-        if value.is_empty() || matches!(value.to_ascii_lowercase().as_str(), "0" | "off" | "false") {
+        if value.is_empty() || matches!(value.to_ascii_lowercase().as_str(), "0" | "off" | "false")
+        {
             return (None, None);
         }
         let path = Path::new(value);
@@ -68,7 +69,10 @@ fn discover() -> Resolved {
             Some(cfg) => (Some(cfg), None),
             None => (
                 None,
-                Some(format!("Cannot read single-library config: {}", path.display())),
+                Some(format!(
+                    "Cannot read single-library config: {}",
+                    path.display()
+                )),
             ),
         };
     }
@@ -85,13 +89,19 @@ fn discover() -> Resolved {
                 Some(cfg) => (Some(cfg), None),
                 None => (
                     None,
-                    Some(format!("Cannot read single-library config: {}", path.display())),
+                    Some(format!(
+                        "Cannot read single-library config: {}",
+                        path.display()
+                    )),
                 ),
             }
         } else {
             (
                 None,
-                Some(format!("Single-library config not found: {}", path.display())),
+                Some(format!(
+                    "Single-library config not found: {}",
+                    path.display()
+                )),
             )
         };
     }
@@ -101,7 +111,10 @@ fn discover() -> Resolved {
             Some(cfg) => (Some(cfg), None),
             None => (
                 None,
-                Some(format!("Cannot read single-library config: {}", path.display())),
+                Some(format!(
+                    "Cannot read single-library config: {}",
+                    path.display()
+                )),
             ),
         }
     } else {
@@ -113,9 +126,10 @@ fn discover() -> Resolved {
 pub fn load(path: &Path) -> Option<SingleConfig> {
     if path.is_dir() {
         let instrument = find_instrument(path)?;
-        let name = instrument
-            .file_stem()
-            .map_or_else(|| "KONTRA Single".into(), |s| s.to_string_lossy().into_owned());
+        let name = instrument.file_stem().map_or_else(
+            || "KONTRA Single".into(),
+            |s| s.to_string_lossy().into_owned(),
+        );
         return Some(SingleConfig {
             name,
             instrument,
@@ -133,9 +147,10 @@ pub fn load(path: &Path) -> Option<SingleConfig> {
     }
     let instrument = prefer_existing(absolute(path));
     let library = library_root(&instrument).map(prefer_existing);
-    let name = instrument
-        .file_stem()
-        .map_or_else(|| "KONTRA Single".into(), |s| s.to_string_lossy().into_owned());
+    let name = instrument.file_stem().map_or_else(
+        || "KONTRA Single".into(),
+        |s| s.to_string_lossy().into_owned(),
+    );
     Some(SingleConfig {
         name,
         instrument,
@@ -149,9 +164,7 @@ pub fn load(path: &Path) -> Option<SingleConfig> {
 fn rebase_home(path: &Path) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     let comps: Vec<_> = path.components().collect();
-    let at = comps
-        .iter()
-        .position(|c| c.as_os_str() == "home")?;
+    let at = comps.iter().position(|c| c.as_os_str() == "home")?;
     let rest = comps.get(at + 2..)?;
     let mut out = home;
     for c in rest {
@@ -164,9 +177,7 @@ fn prefer_existing(path: PathBuf) -> PathBuf {
     if path.exists() {
         return path;
     }
-    rebase_home(&path)
-        .filter(|p| p.exists())
-        .unwrap_or(path)
+    rebase_home(&path).filter(|p| p.exists()).unwrap_or(path)
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -181,10 +192,16 @@ fn absolute(path: &Path) -> PathBuf {
 
 fn find_instrument(dir: &Path) -> Option<PathBuf> {
     let instruments = dir.join("Instruments");
-    let mut folders = vec![if instruments.is_dir() { instruments } else { dir.to_path_buf() }];
+    let mut folders = vec![if instruments.is_dir() {
+        instruments
+    } else {
+        dir.to_path_buf()
+    }];
     let mut found = None;
     while let Some(folder) = folders.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
@@ -237,8 +254,8 @@ fn parse_json(text: &str, base: &Path) -> Option<SingleConfig> {
             .map(ToOwned::to_owned)
     };
     let configured = string(&["instrument", "nki", "path"]);
-    let lib = string(&["library", "library_folder", "root"])
-        .map(|p| prefer_existing(resolve(&p, base)));
+    let lib =
+        string(&["library", "library_folder", "root"]).map(|p| prefer_existing(resolve(&p, base)));
     let mut instrument = configured
         .as_deref()
         .map(|p| prefer_existing(resolve(p, base)));
@@ -251,9 +268,10 @@ fn parse_json(text: &str, base: &Path) -> Option<SingleConfig> {
     }
     let instrument = instrument?;
     let name = string(&["name", "title"]).unwrap_or_else(|| {
-        instrument
-            .file_stem()
-            .map_or_else(|| "KONTRA Single".into(), |s| s.to_string_lossy().into_owned())
+        instrument.file_stem().map_or_else(
+            || "KONTRA Single".into(),
+            |s| s.to_string_lossy().into_owned(),
+        )
     });
     let keyboard = object
         .get("keyboard")
@@ -324,13 +342,19 @@ mod tests {
             Path::new("/tmp"),
         )
         .unwrap();
-        assert_eq!(cfg.instrument, Path::new("/libs/MyKit/Instruments/Missing.nki"));
+        assert_eq!(
+            cfg.instrument,
+            Path::new("/libs/MyKit/Instruments/Missing.nki")
+        );
         let cfg = parse_json(
             r#"{ "instrument": "/libs/MyKit/Instruments/Caf\u00e9.nki" }"#,
             Path::new("/tmp"),
         )
         .unwrap();
-        assert_eq!(cfg.instrument, Path::new("/libs/MyKit/Instruments/Caf\u{e9}.nki"));
+        assert_eq!(
+            cfg.instrument,
+            Path::new("/libs/MyKit/Instruments/Caf\u{e9}.nki")
+        );
     }
 
     #[test]

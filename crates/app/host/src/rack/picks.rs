@@ -206,7 +206,8 @@ impl Rack {
                         detected: None,
                     },
                     _ => {
-                        let data = super::files::data_folder(p.source.as_deref().or(p.path.as_deref()));
+                        let data =
+                            super::files::data_folder(p.source.as_deref().or(p.path.as_deref()));
                         answer(self.saves.as_deref(), None, data.as_deref(), request)
                     }
                 }

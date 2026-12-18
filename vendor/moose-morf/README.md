@@ -1,6 +1,6 @@
 # Vendored moose-morf (MORF v2)
 
-Patched from Matari-Audio/MORF at `59abcb563584d70fc3091e39b9eee5c5b071e8d3`:
-the GPU image atlas is 8192×8192 instead of 4096×4096 so large GGD
-Modern & Massive artwork at large window sizes no longer overflows the
-atlas and falls back to the slow CPU renderer.
+Patched from Matari-Audio/MORF at `7667889621ad387deb9ea614602ee9bfc30447b1`:
+the GPU image atlas is 8192×8192 with a 4096 fallback so large GGD Modern &
+Massive artwork at large window sizes no longer overflows the atlas and falls
+back to the slow CPU renderer, plus the fork's fallback and image-rect fixes.

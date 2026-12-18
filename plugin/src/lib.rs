@@ -84,7 +84,9 @@ fn raise_standalone_audio_priority() {
     // thread; failure is ignored and audio keeps running normally.
     #[allow(unsafe_code)]
     unsafe {
-        let param = libc::sched_param { sched_priority: prio };
+        let param = libc::sched_param {
+            sched_priority: prio,
+        };
         let _ = libc::sched_setscheduler(0, libc::SCHED_FIFO, &param);
     }
 }
@@ -291,8 +293,8 @@ pub struct Shared {
     /// The editor's copy of the rack, refreshed by [`Tick`].
     view: Mutex<editor::Snapshot>,
     dirty: AtomicBool,
-    /// Coalesced wakeup handle for the currently open editor window.
-    waker: Mutex<Option<moose_morf::WakeHandle>>,
+    /// Coalesced wakeup slot for the currently open editor window.
+    waker: moose_morf::WakeSlot,
     progress: Arc<kontra_protocol::LoadProgress>,
     /// Loads asked for and loads carried out: the editor shows one loading
     /// while the first is ahead.
@@ -307,9 +309,14 @@ pub struct Shared {
     latency: AtomicU32,
     /// Moves when the host loads a state: the editor reads its view again.
     restored: AtomicU32,
-    /// The audio side a deactivation hands back, with its rate: the next
-    /// activation at that rate and block size takes it, parts and all.
-    /// Locked on the host's main thread only.
+    /// True while `Kontra::activate` owns `RackAudio` on the audio thread (`Dsp.audio`);
+    /// while `false` (pre-`activate` or post-`deactivate`), `Tick::run` may pump `parked`.
+    pub(crate) activated: Arc<AtomicBool>,
+    /// Monotonic counter incremented once per rendered `Kontra::process` block so
+    /// optimistic UI holds never expire while the host has suspended audio processing.
+    pub audio_epoch: AtomicU64,
+    /// The audio side a deactivation (or pre-`activate` lazy init) hands back, with
+    /// its rate: the next activation at that rate and block size takes it, parts and all.
     parked: Arc<Mutex<Option<(f64, RackAudio)>>>,
     /// The "Add folder" dialog; dropping it closes an open one.
     folder: folder::Dialog,
@@ -372,7 +379,11 @@ impl Shared {
 
     pub(crate) fn host_bpm(&self) -> f32 {
         let raw = f32::from_bits(self.host_bpm.load(Ordering::Relaxed));
-        if raw.is_finite() && raw > 0.0 { raw } else { 120.0 }
+        if raw.is_finite() && raw > 0.0 {
+            raw
+        } else {
+            120.0
+        }
     }
 
     fn effective_tempo(&self, host: f32) -> f32 {
@@ -405,7 +416,9 @@ pub(crate) fn save_manual_bpm(bpm: f32) {
         return;
     }
     let bpm = bpm.clamp(30.0, 300.0);
-    let Some(path) = manual_bpm_file() else { return };
+    let Some(path) = manual_bpm_file() else {
+        return;
+    };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -511,17 +524,11 @@ impl Shared {
         self.wake_tick();
     }
 
-    pub fn set_waker(&self, waker: Option<moose_morf::WakeHandle>) {
-        *lock(&self.waker) = waker;
-    }
-
     /// Marks the editor dirty and immediately wakes any open editor window
     /// without waiting for a poll timer.
     pub fn wake_editor(&self) {
         self.dirty.store(true, Ordering::Release);
-        if let Some(waker) = lock(&self.waker).as_ref() {
-            waker.wake();
-        }
+        self.waker.wake();
     }
 
     pub fn set_tasks(&self, tasks: Option<moose::prelude::TaskSpawner<Tick>>) {
@@ -778,6 +785,8 @@ pub struct Dsp {
     audio: Option<RackAudio>,
     /// [`Shared::parked`], where `deactivate` leaves `audio`.
     park: Arc<Mutex<Option<(f64, RackAudio)>>>,
+    /// [`Shared::activated`], cleared after `deactivate` parks `audio`.
+    activated: Arc<AtomicBool>,
     input: Vec<(u32, Event)>,
     /// This chunk's share of `input`.
     chunk: Vec<(u32, Event)>,
@@ -978,6 +987,17 @@ impl BackgroundTask for Tick {
     fn run(self, p: &KontraParams) {
         let _gate = p.shared.gate.enter();
         let mut guard = lock(&p.shared.rack);
+        if guard.is_none()
+            && !p.shared.activated.load(Ordering::Acquire)
+            && let Some((rack, audio)) = new_rack_pair(p, 48_000.0, CHUNK)
+            && let Ok(mut parked_slot) = p.shared.parked.try_lock()
+            && !p.shared.activated.load(Ordering::Acquire)
+            && parked_slot.is_none()
+        {
+            *lock(&p.shared.player) = Some(rack.player());
+            *parked_slot = Some((48_000.0, audio));
+            *guard = Some(rack);
+        }
         let Some(rack) = guard.as_mut() else {
             return;
         };
@@ -1147,7 +1167,7 @@ impl BackgroundTask for Tick {
             Some(Ok((folder::Wanted::Snapshots, path))) => browser.set_kontakt(path),
             Some(Ok((folder::Wanted::Locate(n), path))) => browser.locate(n, path),
             Some(Ok((folder::Wanted::ExportReport(contents), path))) => {
-                match std::fs::write(&path, contents) {
+                match editor::write_diagnostics_report(&path, &contents) {
                     Ok(()) => report.push(format!("Exported diagnostics report to {}", path.display())),
                     Err(err) => report.push(format!(
                         "Could not export diagnostics report to {}: {err}",
@@ -1215,8 +1235,29 @@ impl BackgroundTask for Tick {
                 rack.control(part, widget, cell, value, Default::default());
             }
         }
+        // Pre-`activate()` / post-`deactivate()` only (`!activated`): pump a 0-frame
+        // block on `parked` before and after `rack.tick()` so loads, state restores,
+        // script controls, `LookFrame`s, and `Capture`s complete immediately without
+        // ever touching `parked` or `Dsp.audio` once `activated` is true.
+        let pump_parked = || {
+            if !p.shared.activated.load(Ordering::Acquire)
+                && let Ok(mut slot) = p.shared.parked.try_lock()
+                && !p.shared.activated.load(Ordering::Acquire)
+                && let Some((_, audio)) = slot.as_mut()
+            {
+                audio.process(0, &[]);
+                let _ = audio.take_wake();
+                true
+            } else {
+                false
+            }
+        };
+        let pumped = pump_parked();
         // The looks the scripts sent (a native_ui rebuild among them).
         frames::time("tick", || rack.tick());
+        if pumped && pump_parked() {
+            frames::time("tick", || rack.tick());
+        }
         host_notes::refresh(&p.shared.host_names, rack);
         follow::follow(rack, browser);
         p.shared
@@ -1305,20 +1346,22 @@ impl Plugin for Kontra {
             .host()
             .is_some_and(|h| h.format == moose::core::info::HostFormat::Standalone);
         p.shared.standalone.store(standalone, Ordering::Relaxed);
-        if standalone && p.shared.manual_bpm.load(Ordering::Relaxed) == 0
+        if standalone
+            && p.shared.manual_bpm.load(Ordering::Relaxed) == 0
             && let Some(bpm) = read_manual_bpm()
         {
             p.shared.set_manual_bpm(bpm);
         }
         // The tick runs without an editor or an audio block (a load landing).
         p.shared.set_tasks(cx.tasks::<Tick>());
+        p.shared.activated.store(true, Ordering::Release);
         let parked = lock(&p.shared.parked).take();
         let mut audio = match parked {
-            Some((rate, mut audio)) if rate == c.sample_rate => {
+            Some((rate, mut audio)) if (rate - c.sample_rate).abs() < 0.5 => {
                 audio.resize_max_block(c.max_block_size);
                 Some(audio)
             }
-            _ => build_rack(p, c),
+            other => build_rack(p, c, other),
         };
         if let Some(audio) = audio.as_mut() {
             audio.panic();
@@ -1337,6 +1380,7 @@ impl Plugin for Kontra {
         Ok(Dsp {
             audio,
             park: Arc::clone(&p.shared.parked),
+            activated: Arc::clone(&p.shared.activated),
             input: Vec::with_capacity(EVENTS),
             chunk: Vec::with_capacity(EVENTS),
             moves: Vec::with_capacity(EVENTS),
@@ -1348,11 +1392,14 @@ impl Plugin for Kontra {
         })
     }
 
-    /// Parks the audio side for the next activation (main thread).
+    /// Parks the audio side for the next activation (main thread) before
+    /// flipping `activated` back to `false` so idle/post-deactivate editor ticks
+    /// can continue pumping commands safely.
     fn deactivate(s: Dsp) {
         if let Some(audio) = s.audio {
             *lock(&s.park) = Some((s.rate, audio));
         }
+        s.activated.store(false, Ordering::Release);
     }
 
     /// May run on the audio thread (CLAP's plain reset, a host restarting
@@ -1583,6 +1630,7 @@ impl Plugin for Kontra {
             }
             start += len;
         }
+        p.shared.audio_epoch.fetch_add(1, Ordering::Release);
         cx.set_meter(&p.level, peak.min(1.0));
         // Event-driven wake: whenever audio returned a LookFrame/Capture/
         // request or advanced a part's UI/persist epoch, wake `Tick`
@@ -1697,8 +1745,12 @@ moose::plugin! { plugin: Kontra, params: KontraParams, tasks: [Tick] }
 
 /// Build a fresh rack and its audio side for `c` (allocates; main thread);
 /// `None` when the sample store can't open.
-fn build_rack(p: &KontraParams, c: &AudioConfig) -> Option<RackAudio> {
-    let rate = c.sample_rate.round() as u32;
+fn new_rack_pair(
+    p: &KontraParams,
+    sample_rate: f64,
+    max_block: usize,
+) -> Option<(Rack, RackAudio)> {
+    let rate = sample_rate.round() as u32;
     let mut store = Store::new(StoreConfig::DEFAULT).ok()?;
     // Other instances in this host share this one's pinned pages.
     store.share_pages_in_process();
@@ -1707,7 +1759,7 @@ fn build_rack(p: &KontraParams, c: &AudioConfig) -> Option<RackAudio> {
     ))));
     // A part plays as soon as its plan exists; the sample heads follow.
     store.defer_heads(true);
-    let (mut rack, audio) = Rack::new(rate, store, c.max_block_size);
+    let (mut rack, audio) = Rack::new(rate, store, max_block);
     // Reads and sample loads run on the rack's own thread, never on the
     // shared task pool or under the rack lock. Tests load where they ask.
     if !cfg!(test) {
@@ -1716,9 +1768,81 @@ fn build_rack(p: &KontraParams, c: &AudioConfig) -> Option<RackAudio> {
     if let Some(saves) = kontra_host::rack::user_saves() {
         rack.set_saves(saves);
     }
+    Some((rack, audio))
+}
+
+fn build_rack(
+    p: &KontraParams,
+    c: &AudioConfig,
+    parked: Option<(f64, RackAudio)>,
+) -> Option<RackAudio> {
+    let (rack, audio) = new_rack_pair(p, c.sample_rate, c.max_block_size)?;
     *lock(&p.shared.player) = Some(rack.player());
-    let previous = lock(&p.shared.rack).replace(rack).map(|r| r.save());
-    if let Some(saved) = previous.filter(|s| !s.parts.is_empty()) {
+    let previous = lock(&p.shared.rack).replace(rack).map(|mut r| {
+        let _ = r.finish_loads();
+        let mut deferred = Vec::new();
+        let mut blocked_by_load = false;
+        let pending = std::mem::take(&mut *lock(&p.shared.requests));
+        for req in pending {
+            if blocked_by_load {
+                deferred.push(req);
+                continue;
+            }
+            match req {
+                Request::Restore(_) | Request::Load { .. } => {
+                    blocked_by_load = true;
+                    deferred.push(req);
+                }
+                Request::Ui(edit) => {
+                    let seq = edit.seq;
+                    editor::apply(&mut r, edit);
+                    if seq > 0 {
+                        p.shared.ui_applied.fetch_max(seq, Ordering::AcqRel);
+                    } else {
+                        p.shared.ui_applied.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+                Request::Edit { part, tx_id, op } => {
+                    let inverse = op.clone();
+                    let _ = r.apply_edit(part, tx_id, op, inverse);
+                }
+                Request::UndoEdit(part) => {
+                    let _ = r.undo_edit(part);
+                }
+                Request::RedoEdit(part) => {
+                    let _ = r.redo_edit(part);
+                }
+                Request::ToggleAb(part) => {
+                    let _ = r.toggle_ab(part);
+                }
+                other => deferred.push(other),
+            }
+        }
+        if !deferred.is_empty() {
+            let mut reqs = lock(&p.shared.requests);
+            deferred.append(&mut *reqs);
+            *reqs = deferred;
+        }
+        if let Some((_, mut old_audio)) = parked {
+            for _ in 0..16 {
+                old_audio.process(0, &[]);
+                r.tick();
+                if r.pending_commands() == 0 && !r.has_captures_in_flight() {
+                    break;
+                }
+            }
+        }
+        r.drain_captures();
+        r.save()
+    });
+    let has_state = |s: &Saved| {
+        !s.parts.is_empty()
+            || s.multi.is_some()
+            || !s.cc_bindings.is_empty()
+            || !s.console_channels.is_empty()
+            || s.master_channel.is_some()
+    };
+    if let Some(saved) = previous.filter(has_state) {
         let mut requests = lock(&p.shared.requests);
         if !requests.iter().any(|r| matches!(r, Request::Restore(_))) {
             requests.insert(0, Request::Restore(saved));
@@ -1987,6 +2111,114 @@ mod headless_restore_tests {
             tail_peak < 1e-3,
             "boundary NoteOff at sample_offset==frames was dropped (Host P2-3): tail_peak={tail_peak}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pre_activate_48k_to_96k_drains_parked_audio_and_ui_requests_before_save() {
+        use kontra_host::rack::ir;
+
+        let dir = std::env::temp_dir().join(format!(
+            "kontra-48k-96k-parked-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sfz = dir.join("tone.sfz");
+        std::fs::write(&sfz, "<region> sample=*sine key=60\n").unwrap();
+
+        let params = KontraParams::default();
+        params.shared.open_editor();
+        Tick.run(&params);
+
+        let mut inst = ir::Instrument {
+            name: "ParkedRateMismatch".into(),
+            source_path: Some(sfz.clone()),
+            ..ir::Instrument::DEFAULT
+        };
+        inst.scripts.push(ir::Script {
+            name: "main".into(),
+            slot: 0,
+            dialect: ir::Dialect::Ksp,
+            source: "on init\n make_perfview\n declare ui_knob $mode (0, 10, 1)\n make_persistent($mode)\nend on".into(),
+            saved: Vec::new(),
+            data: Vec::new(),
+            links: Vec::new(),
+            container: None,
+            player: false,
+            midi_channel: None,
+        });
+        {
+            let mut guard = crate::lock(&params.shared.rack);
+            guard
+                .as_mut()
+                .unwrap()
+                .load_ir(0, inst, Some(sfz.clone()))
+                .unwrap();
+        }
+        for _ in 0..3 {
+            Tick.run(&params);
+        }
+        let mode_widget = {
+            let guard = crate::lock(&params.shared.rack);
+            let widgets = &guard.as_ref().unwrap().parts()[0]
+                .as_ref()
+                .unwrap()
+                .view
+                .as_ref()
+                .unwrap()
+                .tree()
+                .widgets;
+            widgets.iter().position(|w| w.name == "$mode").unwrap()
+        };
+
+        // Queue a UI knob mutation right before `activate(96_000.0)` WITHOUT running `Tick` first.
+        crate::lock(&params.shared.requests).push(crate::Request::Ui(crate::editor::Edit {
+            slot: Some(0),
+            seq: 19,
+            action: kontra_ui::app::Action::Control {
+                part: 0,
+                widget: mode_widget,
+                cell: None,
+                value: 7.0,
+                keys: Default::default(),
+            },
+        }));
+
+        let init_cx = InitContext::new(None);
+        let mut dsp =
+            <Kontra as Plugin>::activate(&params, &AudioConfig::new(96_000.0, BLOCK), &init_cx)
+                .expect("activate at 96 kHz");
+
+        assert_eq!(
+            params.shared.ui_applied.load(Ordering::Acquire),
+            19,
+            "build_rack must apply trailing pre-activate UI edits before saving 48k rack"
+        );
+        {
+            let reqs = crate::lock(&params.shared.requests);
+            let restored = reqs
+                .iter()
+                .find_map(|r| match r {
+                    crate::Request::Restore(s) => Some(s),
+                    _ => None,
+                })
+                .expect("sample-rate rebuild must queue Request::Restore");
+            assert_eq!(
+                restored.parts[0].scripts,
+                vec![vec!["$mode 7".to_owned()]],
+                "parked 48k audio must flush persistent KSP state into SavedPart before 96k rebuild"
+            );
+        }
+
+        Tick.run(&params);
+        let audio = block(&params, &mut dsp, &[note_on(60)]);
+        assert!(
+            audio.iter().any(|&s| s.abs() > 1e-4),
+            "reloaded 96 kHz part must render audio"
+        );
+        <Kontra as Plugin>::deactivate(dsp);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

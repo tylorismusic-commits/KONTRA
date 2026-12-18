@@ -4338,9 +4338,7 @@ impl IUnitInfoTrait for Component {
                     return kResultFalse;
                 };
                 let names = self.host.backend().pitch_names();
-                let Some(found) = names
-                    .iter()
-                    .find(|n| n.key == Some(key) || n.key.is_none())
+                let Some(found) = names.iter().find(|n| n.key == Some(key) || n.key.is_none())
                 else {
                     return kResultFalse;
                 };

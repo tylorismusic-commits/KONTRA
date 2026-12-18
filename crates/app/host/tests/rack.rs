@@ -517,6 +517,7 @@ fn effect_plan(store: &mut Store, init: u16, note: u16) -> Plan {
         gain: 1.0,
         octaves: 0.0,
         q_octaves: 0.0,
+        band_2v1: false,
     };
     let ty = |id, effect| ir::SlotType {
         id,
@@ -1191,7 +1192,10 @@ fn a_native_recall_keeps_base_instrument_persistent_values() {
     assert!(landed, "native recall installs");
     let saved = saved_now(&mut rack, &mut audio);
     assert!(saved.contains(&"$knob 42".to_owned()), "{saved:?}");
-    assert!(saved.contains(&"$view 3".to_owned()), "base persistent value kept: {saved:?}");
+    assert!(
+        saved.contains(&"$view 3".to_owned()),
+        "base persistent value kept: {saved:?}"
+    );
 }
 
 /// A snapshot that saves effects is rebuilt off the rack and installed

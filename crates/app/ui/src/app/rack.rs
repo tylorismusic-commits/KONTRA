@@ -31,7 +31,12 @@ fn dropped_on_rack(ui: &mut Ui, out: &mut Vec<Action>) {
 pub(super) fn view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) -> El {
     if app.parts.is_empty() && app.loading != Some(super::Loading::New) {
         if app.single {
-            let failed = app.report.iter().rev().find(|line| !line.is_empty()).cloned();
+            let failed = app
+                .report
+                .iter()
+                .rev()
+                .find(|line| !line.is_empty())
+                .cloned();
             let detail = failed.unwrap_or_else(|| "Loading the configured instrument…".into());
             return col![
                 spacer(),
@@ -108,7 +113,15 @@ pub(super) fn view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) -> El {
                 .id(id),
         );
         if open && let Some(p) = app.parts.get_mut(n) {
-            strips.push(part::view(ui, p, n, (room, height), app.single, &mut app.view, out));
+            strips.push(part::view(
+                ui,
+                p,
+                n,
+                (room, height),
+                app.single,
+                &mut app.view,
+                out,
+            ));
         }
         strips.push(rule());
     }
@@ -318,9 +331,7 @@ fn header(ui: &mut Ui, app: &mut App, n: usize, out: &mut Vec<Action>) -> El {
     use std::hash::{Hash, Hasher};
 
     let id = |what: &str| format!("part-{n}-{what}");
-    let tempo_el = app
-        .single
-        .then(|| super::tempo(ui, app, &id("tempo"), out));
+    let tempo_el = app.single.then(|| super::tempo(ui, app, &id("tempo"), out));
     let output = output(ui, app, n, id("output"), out);
     let loading = app.loading == Some(super::Loading::Part(n));
     let progress = app.load_progress;

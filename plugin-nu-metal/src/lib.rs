@@ -1,6 +1,6 @@
 //! Dedicated "GGD Nu Metal" plugin identity over the KONTRA shell.
-use moose::prelude::*;
 use kontra_plugin::{KontraParams, SinglePlugin};
+use moose::prelude::*;
 
 pub struct NuMetalProfile;
 

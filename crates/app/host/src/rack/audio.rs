@@ -2397,6 +2397,7 @@ impl RackAudio {
                 value,
                 keys,
                 mouse,
+                ..
             } => self.run_ui_cmd(part, generation, Some(ui_seq), true, |p| {
                 let held = [keys.shift, keys.alt, keys.ctrl || keys.cmd];
                 p.engine.set_click(slot, id, held, cell);
@@ -2465,6 +2466,7 @@ impl RackAudio {
                 value,
                 cell,
                 mouse,
+                ..
             } => self.run_ui_cmd(part, generation, Some(ui_seq), true, |p| {
                 p.engine.set_widget_mouse(slot, n, value, cell, mouse);
             }),
@@ -2556,7 +2558,7 @@ impl RackAudio {
 
     /// Reads active captures up to `frames * CAPTURE_CELLS` cells per block.
     fn read_captures(&mut self, frames: usize) {
-        let mut budget = frames.saturating_mul(CAPTURE_CELLS);
+        let mut budget = frames.max(64).saturating_mul(CAPTURE_CELLS);
         let (first, parts) = (self.capture_turn, self.capturing.len());
         self.capture_turn = (first + 1) % parts.max(1);
         for n in (first..parts).chain(0..first) {
@@ -3274,6 +3276,7 @@ end on
                     gain: 1.0,
                     octaves: 0.0,
                     q_octaves: 0.0,
+                    band_2v1: false,
                 }),
                 bypass: false,
                 output: 1.0,
@@ -3446,6 +3449,7 @@ end on
                                 gain: 1.0,
                                 octaves: 0.0,
                                 q_octaves: 0.0,
+                                band_2v1: false,
                             }),
                             bypass: false,
                             output: 0.9,

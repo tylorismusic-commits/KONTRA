@@ -463,7 +463,10 @@ fn an_xy_pad_drag_reports_down_drag_up_and_both_cells() {
     assert!(events.iter().any(|&(_, _, e)| e == 1), "down: {events:?}");
     assert!(events.iter().any(|&(_, _, e)| e == 3), "drag: {events:?}");
     assert!(events.iter().any(|&(_, _, e)| e == 2), "up: {events:?}");
-    assert!(events.iter().any(|&(cell, _, _)| cell == 1), "y cell: {events:?}");
+    assert!(
+        events.iter().any(|&(cell, _, _)| cell == 1),
+        "y cell: {events:?}"
+    );
 }
 
 /// A pad runs its callback once on the press and once on the release, not

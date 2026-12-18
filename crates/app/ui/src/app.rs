@@ -38,8 +38,21 @@ const BROWSER_SHARE: f64 = 0.25;
 /// Interface scales on offer, in percent.
 pub const SCALES: [u32; 7] = [50, 67, 75, 100, 125, 150, 200];
 
-/// Library face scales on offer: 0 = fit rack width, or fixed scale.
-pub const FACE_SCALES: [f64; 4] = [0., 1., 1.5, 2.];
+/// Library face scales on offer: 0 = smooth fit, or fixed zoom preset.
+/// Indices `0..=3` preserve existing saved state and test contracts (`0=Fit`, `1=100%`, `2=150%`, `3=200%`),
+/// with `4=50%`, `5=75%`, and `6=125%` ordered monotonically in the Settings menu via [`FACE_SCALE_MENU`].
+pub const FACE_SCALES: [f64; 7] = [0., 1., 1.5, 2., 0.5, 0.75, 1.25];
+
+/// Display order `(face_scale_index, label)` for the Settings zoom dropdown.
+pub const FACE_SCALE_MENU: [(usize, &str); 7] = [
+    (0, "Fit"),
+    (4, "50%"),
+    (5, "75%"),
+    (1, "100%"),
+    (6, "125%"),
+    (2, "150%"),
+    (3, "200%"),
+];
 
 /// Compile-time build metadata shown in About.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -709,10 +722,7 @@ pub fn view(ui: &mut Ui, app: &mut App) -> Response<Vec<Action>> {
     }
     let header = (!app.single).then(|| header(ui, app, &mut out));
     let browser_hidden = app.view.browser_hidden || app.single;
-    let shown = ui.tween(
-        "browser-shown",
-        if browser_hidden { 0. } else { 1. },
-    );
+    let shown = ui.tween("browser-shown", if browser_hidden { 0. } else { 1. });
     let width = f64::from(shown) * browser_edge(ui, app);
     let mut middle = Vec::new();
     if width > 0.5 {
@@ -838,10 +848,7 @@ pub fn single_window_size(app: &App) -> Option<(u32, u32)> {
         + f64::from(TIGHT)
         + f64::from(SPACE)
         + keyboard;
-    Some((
-        width.ceil().max(1.) as u32,
-        height.ceil().max(1.) as u32,
-    ))
+    Some((width.ceil().max(1.) as u32, height.ceil().max(1.) as u32))
 }
 
 /// The browser's width clamped between `SIDEBAR` and half the window.
@@ -903,9 +910,7 @@ fn loading_bar(app: &App) -> El {
 
 fn main(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) -> El {
     if app.single {
-        return rack::view(ui, app, out)
-            .w(Len::Pct(100.))
-            .h(Len::Pct(100.));
+        return rack::view(ui, app, out).w(Len::Pct(100.)).h(Len::Pct(100.));
     }
     let mut tabs = vec![block(SPACE, HAIR).shrink(0)];
     for (which, label) in [(Tab::Rack, "Rack"), (Tab::Report, "Report")] {
@@ -1165,7 +1170,11 @@ fn header(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) -> El {
         "KONTRA"
     };
     let mut items = vec![
-        if app.single { spacer().w(0.).shrink(0) } else { side.el },
+        if app.single {
+            spacer().w(0.).shrink(0)
+        } else {
+            side.el
+        },
         body(brand.to_owned())
             .text_size(TEXT + HAIR)
             .fill(ink())
@@ -1230,18 +1239,13 @@ fn header(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) -> El {
         .shrink(0)
 }
 
-fn keys(
-    ui: &mut Ui,
-    app: &mut App,
-    width: f64,
-    out: &mut Vec<Action>,
-    pinned: bool,
-) -> El {
+fn keys(ui: &mut Ui, app: &mut App, width: f64, out: &mut Vec<Action>, pinned: bool) -> El {
     let octaves = (width / (f64::from(SIDEBAR) / 2.)).round().clamp(3., 10.) as u8;
     let v = &mut app.view;
     let down = icon_button(ui, "octave-down", Icon::Left, "Octave down", false);
     let up = icon_button(ui, "octave-up", Icon::Right, "Octave up", false);
-    let fold = (!pinned).then(|| icon_button(ui, "keys-fold", Icon::Down, "Hide the keyboard", false));
+    let fold =
+        (!pinned).then(|| icon_button(ui, "keys-fold", Icon::Down, "Hide the keyboard", false));
     if down.changed {
         v.octave = (v.octave - 1).max(0);
     }

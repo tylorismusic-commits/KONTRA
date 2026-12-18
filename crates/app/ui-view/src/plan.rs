@@ -66,7 +66,14 @@ pub(super) fn page<'a>(
     scale: f64,
     pressed_hovered: (&[WidgetRef], &[WidgetRef]),
 ) -> Option<Page<'a>> {
-    page_impl(tree, page, bare, scale, pressed_hovered, GeometryMode::Snapped)
+    page_impl(
+        tree,
+        page,
+        bare,
+        scale,
+        pressed_hovered,
+        GeometryMode::Snapped,
+    )
 }
 
 /// Like [`page`] but keeps subpixel geometry: every widget and its picture
@@ -78,7 +85,14 @@ pub(super) fn page_exact<'a>(
     scale: f64,
     pressed_hovered: (&[WidgetRef], &[WidgetRef]),
 ) -> Option<Page<'a>> {
-    page_impl(tree, page, bare, scale, pressed_hovered, GeometryMode::Exact)
+    page_impl(
+        tree,
+        page,
+        bare,
+        scale,
+        pressed_hovered,
+        GeometryMode::Exact,
+    )
 }
 
 fn page_impl<'a>(

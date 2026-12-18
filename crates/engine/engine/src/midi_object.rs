@@ -39,7 +39,7 @@ pub(crate) struct MidiObject {
 
 impl MidiObject {
     pub(crate) fn new() -> Self {
-        let mut areas = Vec::with_capacity(AREAS);
+        let mut areas = Vec::with_capacity(AREAS + 1);
         areas.push((Area::WHOLE, Text::EMPTY));
         Self {
             events: Vec::new(),
@@ -205,36 +205,33 @@ impl MidiObject {
         self.buffer = 0;
         self.tracks = 0;
         self.division = 960;
+        self.areas.clear();
+        self.areas.push((Area::WHOLE, Text::EMPTY));
         self.filename = Text::EMPTY;
         self.spans.clear();
     }
 
-    /// Takes a read file in: `mode` 0 replaces every event, 1 only those
-    /// inside the span the file covers on a track, 2 merges. File ticks are
-    /// converted from the file's division to Kontakt's fixed 960 per quarter.
+    /// Takes a read file in (normalized to 960 PPQ): `mode` 0 replaces every
+    /// event, 1 only those inside the span the file covers on a track, 2 merges.
     fn insert_file(&mut self, smf: Smf, [track_by, pos_by, mode]: [i32; 3], name: Text) -> bool {
-        let division = i64::from(smf.division.max(1));
-        let to_kontakt = |ticks: i32| -> Option<i32> {
-            let scaled = (i64::from(ticks) * 960 + division / 2) / division;
-            i32::try_from(scaled).ok()
-        };
-        let offset = |v: i32| v.checked_add(pos_by);
-        if smf.events.iter().any(|e| {
-            e.track.checked_add(track_by).is_none()
-                || offset(e.pos).is_none()
-                || to_kontakt(e.pos).is_none()
-                || to_kontakt(e.pos).and_then(offset).is_none()
-                || to_kontakt(e.length.max(0)).is_none()
-        }) {
+        let smf = smf.rescaled(midi_file::PPQ);
+        let shift = |e: &Event| (e.track.checked_add(track_by), e.pos.checked_add(pos_by));
+        if smf
+            .events
+            .iter()
+            .any(|e| shift(e).0.is_none() || shift(e).1.is_none())
+        {
             return false;
         }
         // Per track the file covers: its first and last tick, shifted.
         let mut spans = std::mem::take(&mut self.spans);
         spans.clear();
         for e in &smf.events {
-            let pos = to_kontakt(e.pos).and_then(offset).unwrap_or(0);
-            let len = to_kontakt(e.length.max(0)).unwrap_or(0);
-            let (track, from, to) = (e.track + track_by, pos, pos.saturating_add(len));
+            let (track, from, to) = (
+                e.track + track_by,
+                e.pos + pos_by,
+                e.pos + pos_by + e.length,
+            );
             match spans.iter_mut().find(|s| s.0 == track) {
                 Some(s) => (s.1, s.2) = (s.1.min(from), s.2.max(to)),
                 None => spans.push((track, from, to)),
@@ -260,19 +257,16 @@ impl MidiObject {
         for e in smf.events {
             let id = self.next_id;
             self.next_id += 1;
-            let pos = to_kontakt(e.pos).and_then(offset).unwrap_or(0);
-            let length = to_kontakt(e.length.max(0)).unwrap_or(0);
             self.events.push(Event {
                 id,
                 track: e.track + track_by,
-                pos,
-                length,
+                pos: e.pos + pos_by,
                 ..e
             });
         }
         self.selected = None;
         self.filename = name;
-        self.division = 960;
+        self.division = smf.division;
         let tracks = smf.tracks.saturating_add(track_by);
         self.tracks = if mode == 0 {
             tracks
@@ -282,18 +276,23 @@ impl MidiObject {
         true
     }
 
-    /// The object as an export: events, resolution and area 0, written into
-    /// `room`'s events when the control side sent room for them.
-    fn export(&self, room: Option<Smf>) -> Smf {
+    /// The object as an export: events, resolution and `area_idx` (`0` for
+    /// `save_midi_file`, or a copied export area index), written into `room`'s
+    /// events when the control side sent room for them.
+    fn export(&self, room: Option<Smf>, area_idx: i32) -> Option<Smf> {
+        let area = usize::try_from(area_idx)
+            .ok()
+            .and_then(|i| self.areas.get(i))?
+            .0;
         let mut events = room.map(|s| s.events).unwrap_or_default();
         events.clear();
         events.extend_from_slice(&self.events);
-        Smf {
+        Some(Smf {
             events,
             division: self.division,
             tracks: self.tracks,
-            area: self.areas.first().map_or(Area::WHOLE, |a| a.0),
-        }
+            area,
+        })
     }
 
     /// `mf_set_export_area`: area 0 becomes the given span; the answer is 0,
@@ -369,8 +368,8 @@ impl Engine {
                 m.set_area(name, area)
             },
             MfSetNumExportAreas => {
-                let n = usize::try_from(int(0)).unwrap_or(0).clamp(1, AREAS);
-                m.areas.resize(n, (Area::WHOLE, Text::EMPTY));
+                let n = usize::try_from(int(0)).unwrap_or(0).clamp(0, AREAS);
+                m.areas.resize(n + 1, (Area::WHOLE, Text::EMPTY));
             },
             MfCopyExportArea => {
                 let edit = m.areas.first().copied();
@@ -439,18 +438,22 @@ impl Engine {
     pub(crate) fn midi_file_done(&mut self, reply: &mut FileReply) -> bool {
         let r = reply.request;
         let Some(args) = r.midi else { return false };
+        let [_, _, area_idx] = args;
         let exit = match (r.save, reply.written, reply.midi.take()) {
             (true, None, room) => {
-                reply.midi = Some(self.midi.export(room));
-                // MIDI drag-out exports are named by the export area (or the
-                // last loaded MIDI file when no area name was set).
-                let named = self.midi.areas.first().map_or(Text::EMPTY, |a| a.1);
+                reply.midi = self.midi.export(room, area_idx);
+                // MIDI drag-out exports are named by the chosen export area
+                // (or the last loaded MIDI file when that area has no name).
+                let named = usize::try_from(area_idx)
+                    .ok()
+                    .and_then(|i| self.midi.areas.get(i))
+                    .map_or(Text::EMPTY, |a| a.1);
                 let chosen = if named.as_str().trim().is_empty() {
                     self.midi.filename
                 } else {
                     named
                 };
-                if !chosen.as_str().trim().is_empty() {
+                if reply.midi.is_some() && !chosen.as_str().trim().is_empty() {
                     reply.request.name = chosen;
                 }
                 return true;
