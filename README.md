@@ -88,7 +88,7 @@ The core, generally useful fixes are also proposed upstream in [DerpcatMusic/KON
 - **Performance:** hot-path script host dispatch for `allow_group`/`disallow_group`/`set_event_par_arr(...ALLOW_GROUP)`, cutting per-note kit-script callback time substantially for dense drum patterns.
 - **Dedicated entries:** separate CLAP/VST3 plugins and standalone launchers for `GGD Modern & Massive`, `GGD Nu Metal`, `GGD Aggressive Rock`, `GGD Pop Punk`, `GGD Architects`, and `PunkBass`, each with its own config profile under `~/.config/kontra-v3/`.
 - **DecentSampler:** tolerant XML attribute parsing (accepts missing whitespace between attributes) with UTF-8 preserved.
-- **Fedora build workflow:** `build-ggd-linux.sh` builds all plugin entries + standalone; `create-ggd-entries.sh` writes per-kit JSON configs, wrappers, and `.desktop` launchers. No samples, artwork, `.nki`, snapshots, or other library content is included.
+- **Fedora build workflow:** `build-ggd-linux.sh` builds all plugin entries + standalone; `create-ggd-entries.sh` writes per-kit JSON configs, wrappers, and `.desktop` launchers, and installs **KONTRA Kit Maker** for adding your own kits point-and-click. No samples, artwork, `.nki`, snapshots, or other library content is included.
 
 ### How to use it
 
@@ -106,6 +106,37 @@ Example config (`~/.config/kontra-v3/punkbass.json`):
 ```
 
 `keyboard` is optional and defaults to `false`; set it to `true` to keep the on-screen keyboard pinned at the bottom in standalone/single-kit mode.
+
+### Make your own standalone kit (no terminal needed)
+
+After KONTRA and its launcher entries are installed (run `setup-fedora.sh` or `create-ggd-entries.sh` once), open the **applications menu** and choose **KONTRA Kit Maker**. It is a normal window with buttons, so no terminal commands or config editing are needed.
+
+1. Type a name for the kit (for example `My GGD Custom Kit`).
+2. Click **Choose…** beside **Instrument (.nki)** and pick the library's `.nki` file. The **Library folder** is filled in automatically when the file sits in an `Instruments` folder; change it if needed.
+3. Leave **Icon** empty to use the KONTRA icon, or choose your own PNG/WebP/JPG/SVG image.
+4. Tick **Pin the on-screen keyboard at the bottom** if you want the piano keys visible, as on PunkBass.
+5. Click **Create standalone launcher**. It appears in the applications menu under the kit name; choose **Launch now** or open it from the menu later.
+
+Kit Maker only writes local shortcuts and paths:
+
+- `~/.config/kontra-v3/<kit-name>.json` (just the name and local paths)
+- `~/.local/bin/kontra-<kit-name>` (launcher)
+- `~/.local/share/applications/ggd-<kit-name>.desktop` (application-menu entry)
+- optionally a 512×512 PNG icon under `~/.local/share/icons/hicolor/512x512/apps/`
+
+It does not copy or bundle samples, instruments, artwork, presets, or snapshots. It creates a **standalone single-kit launcher** using KONTRA's built-in single-kit mode; adding new dedicated CLAP/VST3 plugin identities for the DAW still uses the source/plugin-entry build workflow.
+
+From a terminal, Kit Maker has the same operation in a script-friendly form:
+
+```sh
+python3 ggd-kit-maker.py --cli \
+  --name "My GGD Custom Kit" \
+  --instrument "/path/to/Kit/Instruments/Kit.nki" \
+  --library "/path/to/Kit" \
+  --keyboard \
+  --icon "/path/to/icon.png"
+# Add --force to replace an existing launcher with the same name.
+```
 
 Build the plugins and standalone app from this checkout (Linux):
 

@@ -2,6 +2,7 @@
 # Create per-kit KONTRA standalone configs and launcher entries.
 # Safe to rerun; existing JSON configs are kept unless --force-config is passed.
 set -euo pipefail
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 force=0
 kits=()
 for arg in "$@"; do
@@ -175,6 +176,37 @@ Categories=AudioVideo;Audio;Music;
 StartupNotify=true
 EOF
 echo "wrote $apps/kontra.desktop"
+
+# Install the point-and-click kit maker as a normal application-menu entry.
+kit_maker_src="$script_dir/ggd-kit-maker.py"
+if [ -f "$kit_maker_src" ]; then
+  kit_maker_dir="${XDG_DATA_HOME:-$HOME/.local/share}/kontra-kit-maker"
+  mkdir -p "$kit_maker_dir"
+  cp -f -- "$kit_maker_src" "$kit_maker_dir/ggd-kit-maker.py"
+  chmod +x "$kit_maker_dir/ggd-kit-maker.py"
+  kit_maker_bin="$bin_dir/kontra-make-kit"
+  cat > "$kit_maker_bin" <<EOF
+#!/bin/sh
+export KONTRA_BIN="\${KONTRA_BIN:-$KONTRA_BIN}"
+export GGD_ICON="\${GGD_ICON:-$icon}"
+export GGD_ICON_DIR="\${GGD_ICON_DIR:-$icon_src_dir}"
+exec python3 "$kit_maker_dir/ggd-kit-maker.py" "\$@"
+EOF
+  chmod +x "$kit_maker_bin"
+  cat > "$apps/kontra-kit-maker.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=KONTRA Kit Maker
+Comment=Create your own standalone KONTRA kit launcher (no terminal needed)
+Exec=$kit_maker_bin
+Icon=$icon
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+StartupNotify=true
+EOF
+  echo "wrote $apps/kontra-kit-maker.desktop"
+fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$apps" >/dev/null 2>&1 || true
