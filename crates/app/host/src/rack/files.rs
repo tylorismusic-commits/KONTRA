@@ -338,11 +338,6 @@ impl Rack {
                         } else if unique_dir {
                             let _ = std::fs::remove_dir_all(&dir);
                         }
-                        if std::fs::create_dir_all(&dir).is_ok()
-                            && std::fs::write(&file, bytes).is_ok()
-                        {
-                            self.exported_midi.push_back(file);
-                        }
                     }
                     continue;
                 }
