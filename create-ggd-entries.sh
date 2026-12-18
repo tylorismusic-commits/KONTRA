@@ -41,18 +41,50 @@ KONTRA_BIN=$(readlink -f -- "$KONTRA_BIN")
 mkdir -p "$apps" "$config_dir" "$bin_dir"
 
 icon="audio-x-generic"
+icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/512x512/apps"
+mkdir -p "$icon_dir"
 icon_src="${GGD_ICON:-$HOME/Pictures/GGD Thumbnail.png}"
 if [ -f "$icon_src" ]; then
-  icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/512x512/apps"
-  mkdir -p "$icon_dir"
   cp -f -- "$icon_src" "$icon_dir/ggd-kontra.png"
   icon="$icon_dir/ggd-kontra.png"
 fi
 
+# Per-kit launcher icons (drop new artwork in ~/Downloads/Icons, or point
+# GGD_ICON_DIR at another folder). The generic KONTRA entry keeps $icon.
+icon_src_dir="${GGD_ICON_DIR:-$HOME/Downloads/Icons}"
+kit_icon() {
+  local slug=$1 file src dest
+  case "$slug" in
+    modern-massive) file="Modern And Massive.webp" ;;
+    nu-metal) file="Nu Metal.webp" ;;
+    aggressive-rock) file="Aggressive Rock.webp" ;;
+    pop-punk) file="PopPunk.webp" ;;
+    architects) file="Architects.webp" ;;
+    punkbass) file="PunkBass.webp" ;;
+    *) printf '%s\n' "$icon"; return ;;
+  esac
+  src="$icon_src_dir/$file"
+  if [ ! -f "$src" ]; then
+    printf '%s\n' "$icon"
+    return
+  fi
+  dest="$icon_dir/ggd-$slug.png"
+  if command -v ffmpeg >/dev/null 2>&1 \
+    && ffmpeg -loglevel error -y -i "$src" \
+      -vf "scale=512:512:force_original_aspect_ratio=decrease" "$dest" >/dev/null 2>&1; then
+    printf '%s\n' "$dest"
+    return
+  fi
+  dest="$icon_dir/ggd-$slug.webp"
+  cp -f -- "$src" "$dest"
+  printf '%s\n' "$dest"
+}
+
 docs="$HOME/.wine/drive_c/users/Public/Documents"
 
 write_kit() {
-  local slug=$1 name=$2 instrument=$3 library=$4 keyboard=${5:-false} cfg wrapper desktop
+  local slug=$1 name=$2 instrument=$3 library=$4 keyboard=${5:-false} cfg wrapper desktop icon_file
+  icon_file=$(kit_icon "$slug")
   cfg="$config_dir/$slug.json"
   if [ "$force" -eq 1 ] || [ ! -e "$cfg" ]; then
     cat > "$cfg" <<JSON
@@ -78,7 +110,7 @@ Version=1.0
 Name=$name
 Comment=Open $name in KONTRA single-library mode
 Exec=$wrapper
-Icon=$icon
+Icon=$icon_file
 Terminal=false
 Categories=AudioVideo;Audio;Music;
 StartupNotify=true
