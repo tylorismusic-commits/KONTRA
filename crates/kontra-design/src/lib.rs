@@ -21,8 +21,8 @@ pub use layout::{
     pointer_local, rule, section, sheet, strip, vrule,
 };
 pub use menus::{
-    MenuRow, dropdown, dropdown_floating, list_row, menu, popup, popup_end, sectioned_menu, select,
-    toggle_menu, tree_row,
+    MenuRow, anchored_menu, dropdown, dropdown_floating, list_row, menu, popup, popup_end,
+    sectioned_menu, select, toggle_menu, tree_row,
 };
 pub use musical::{
     Keys, WaveMarkers, ZoneBox, envelope_curve, keyboard, mapping_grid, mapping_grid_ranged,

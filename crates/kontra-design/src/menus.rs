@@ -255,6 +255,20 @@ pub fn popup_end(_ui: &Ui, anchor: &str, content: El) -> El {
         .id(format!("{anchor}-popup"))
 }
 
+/// Flat popup menu anchored to `anchor` while its open state lives under
+/// `state_id` (for a context menu opened from an element whose own id is
+/// already used by a dropdown). Pair with [`toggle_menu`] using `state_id`.
+/// Popup id is `{state_id}-popup`; item ids are `{state_id}-popup/{idx}`.
+pub fn anchored_menu(
+    ui: &mut Ui,
+    anchor: &str,
+    state_id: &str,
+    items: &[&str],
+    selected: Option<usize>,
+) -> Response<Option<usize>> {
+    menu_with_prefix(ui, anchor, &format!("{state_id}-popup"), items, 1, selected)
+}
+
 /// Flat popup menu anchored to `anchor`. Returns the chosen item index.
 /// Item IDs are `{anchor}-popup/{idx}` and scroll container is `{anchor}-popup/rows`.
 pub fn menu(

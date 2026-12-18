@@ -5,7 +5,7 @@
 use kontra_ui::app::{
     self, Action, App, Envelope, Face, Format, Library, Param, Part, PartTab, Sound,
 };
-use morf::prelude::{Buttons, Input, Key, KeyPress, Mods, PointerInput, Size, Ui, Vec2};
+use morf::prelude::{Button, Buttons, Input, Key, KeyPress, Mods, PointerInput, Size, Ui, Vec2};
 
 mod common;
 use common::{about_app, click, clicks, frame, frame_at, settle};
@@ -2467,4 +2467,79 @@ fn console_mixer_channels_and_small_fx_ui_knobs_emit_actions_and_pass_audit() {
         ui.rect("fx-micro-panel").is_none(),
         "dismissed popup disappears immediately"
     );
+}
+
+/// Right-clicking the preset name in a single-library kit (the standalone
+/// GGD plugins) offers rename/delete for saved user presets, which the More
+/// menu would otherwise hide.
+#[test]
+fn right_clicking_a_single_kit_preset_offers_rename_and_delete() {
+    let mut ui = kontra_ui::ui();
+    let mut app = App {
+        single: true,
+        title: "Test Kit".into(),
+        libraries: vec![Library {
+            name: "Test Kit".into(),
+            format: Format::Kontakt,
+            presets: vec!["User/Test Kick".into()],
+            ..Library::default()
+        }],
+        parts: vec![Part {
+            name: "Test Kick".into(),
+            library: "Test Kit".into(),
+            preset: Some(0),
+            open: true,
+            ..Part::default()
+        }],
+        ..App::default()
+    };
+    settle(&mut ui, &mut app);
+    let right_click = |ui: &mut Ui, app: &mut App, id: &str| -> Vec<Action> {
+        let Some(r) = ui.rect(id) else {
+            return Vec::new();
+        };
+        let at = Vec2::new(r.x + r.w / 2., r.y + r.h / 2.);
+        let mut out = Vec::new();
+        for (down, pressed, released) in [
+            (Buttons::SECONDARY, Some(Button::Secondary), None),
+            (Buttons::default(), None, Some(Button::Secondary)),
+        ] {
+            let pointer = PointerInput {
+                pos: Some(at),
+                down,
+                pressed,
+                released,
+                ..Default::default()
+            };
+            out.extend(
+                frame(
+                    ui,
+                    app,
+                    Input {
+                        pointer,
+                        ..Default::default()
+                    },
+                )
+                .0,
+            );
+        }
+        out.extend(settle(ui, app));
+        out
+    };
+    right_click(&mut ui, &mut app, "part-0-preset");
+    assert_eq!(
+        app.view.menu.as_deref(),
+        Some("part-0-preset-actions"),
+        "right-click opens the preset actions menu"
+    );
+    assert!(ui.rect("part-0-preset-actions-popup").is_some());
+    click(&mut ui, &mut app, "part-0-preset-actions-popup/2");
+    assert_eq!(app.view.sheet, Some(app::Sheet::RenamePreset(0)));
+    assert_eq!(app.view.preset_name, "Test Kick");
+    app.view.sheet = None;
+    settle(&mut ui, &mut app);
+    right_click(&mut ui, &mut app, "part-0-preset");
+    click(&mut ui, &mut app, "part-0-preset-actions-popup/3");
+    assert_eq!(app.view.sheet, Some(app::Sheet::DeletePreset(0)));
+    assert_eq!(app.view.preset_name, "Test Kick");
 }

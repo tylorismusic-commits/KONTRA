@@ -432,17 +432,27 @@ fn header(ui: &mut Ui, app: &mut App, n: usize, out: &mut Vec<Action>) -> El {
         (Some(name), false) => name,
         (None, _) => "Select preset…",
     };
+    let preset_id = id("preset");
     let preset = kit::dropdown(
         ui,
         menu,
-        &id("preset"),
-        (None, shown, &format!("Preset: {shown}")),
+        &preset_id,
+        (
+            None,
+            shown,
+            &format!("Preset: {shown} · right-click for preset options"),
+        ),
         &listed_refs,
         picked,
     );
     if let Some(preset) = preset.changed.and_then(|k| family.get(k).copied()) {
         out.push(Action::Switch { part: n, preset });
     }
+    // Right-clicking the preset name offers the same save/rename/delete
+    // actions as the More menu (which single-library mode hides).
+    let preset_actions_id = id("preset-actions");
+    let preset_actions_open = ui.clicked_with(&preset_id, Button::Secondary);
+    let preset_actions_open = kit::toggle(ui, menu, &preset_actions_id, preset_actions_open);
     // The player's own presets: save, rename, delete, in the More menu.
     let mut edit = None;
     let prev = icon_button(ui, id("prev"), Icon::Left, "Previous preset", false);
@@ -647,6 +657,14 @@ fn header(ui: &mut Ui, app: &mut App, n: usize, out: &mut Vec<Action>) -> El {
     }
     if save.as_ref().is_some_and(|s| s.changed) && edit.is_none() {
         edit = Some(("Save preset as…", save_name));
+    }
+    if preset_actions_open {
+        let m = kit::anchored_menu(ui, &preset_id, &preset_actions_id, edits, None);
+        if let Some(pick) = m.changed.and_then(|i| edits.get(i)).copied() {
+            edit = Some((pick, named.as_deref().unwrap_or(&p.name).to_owned()));
+            *menu = None;
+        }
+        items.push(m.el);
     }
     if let Some((pick, name)) = edit {
         super::preset::picked(app, n, &name, pick, out);

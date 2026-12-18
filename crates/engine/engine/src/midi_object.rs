@@ -442,6 +442,17 @@ impl Engine {
         let exit = match (r.save, reply.written, reply.midi.take()) {
             (true, None, room) => {
                 reply.midi = Some(self.midi.export(room));
+                // MIDI drag-out exports are named by the export area (or the
+                // last loaded MIDI file when no area name was set).
+                let named = self.midi.areas.first().map_or(Text::EMPTY, |a| a.1);
+                let chosen = if named.as_str().trim().is_empty() {
+                    self.midi.filename
+                } else {
+                    named
+                };
+                if !chosen.as_str().trim().is_empty() {
+                    reply.request.name = chosen;
+                }
                 return true;
             }
             (true, Some(written), _) => Exit::from(written),
