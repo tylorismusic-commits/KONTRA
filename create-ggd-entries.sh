@@ -202,7 +202,7 @@ Comment=Create your own standalone KONTRA kit launcher (no terminal needed)
 Exec=$kit_maker_bin
 Icon=$icon
 Terminal=false
-Categories=AudioVideo;Audio;Utility;
+Categories=AudioVideo;Audio;
 StartupNotify=true
 EOF
   echo "wrote $apps/kontra-kit-maker.desktop"
