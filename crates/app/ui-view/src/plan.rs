@@ -300,6 +300,7 @@ pub(super) fn frame(
 }
 
 /// Drawn size of `use_` on `w` in scaled view points, honoring `tree.picture_sizing`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn picture_size(
     tree: &Interface,
     w: &model::Widget,

@@ -1242,7 +1242,6 @@ impl Engine {
     /// [`ir::AudioGraph`] (1 when running the standard stereo bus path).
     #[must_use]
     pub fn output_count(&self) -> usize {
-        let graph = self.graph.output_count().max(1);
         let live_bus = self
             .bus_outputs
             .iter()
@@ -1252,19 +1251,21 @@ impl Engine {
             .map(|s| usize::from(s) + 1)
             .max()
             .unwrap_or(1);
-        let graph = if self.has_direct_out {
+        let graph = self.graph.output_count().max(1).max(live_bus);
+        if self.has_direct_out {
             graph.max(1 + self.direct_stem_mix.len())
         } else {
             graph
-        };
-        graph.max(live_bus)
+        }
     }
 
     /// Maximum stereo stems the engine may route into, including stems a script
     /// can select during the next block via `$ENGINE_PAR_OUTPUT_CHANNEL`.
     #[must_use]
     pub fn selectable_outputs(&self) -> usize {
-        self.output_count().max(1 + self.direct_stem_mix.len())
+        self.graph
+            .output_count()
+            .max(1 + self.direct_stem_mix.len())
     }
 
     /// Whether the engine runs any instrument script that could reroute outputs.

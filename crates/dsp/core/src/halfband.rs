@@ -144,17 +144,7 @@ impl Halfband {
     /// The oversampler's input-to-output delay in whole frames at `rate`.
     #[must_use]
     pub fn latency(rate: u32) -> u32 {
-        let mut hb = Self::new(rate);
-        let mut frame = [[1.0f32; 2]; 128];
-        frame[1..].fill([0.0; 2]);
-        hb.process(&mut frame, |f| f);
-        let (mut num, mut den) = (0.0f64, 0.0f64);
-        for (n, f) in frame.iter().enumerate() {
-            let x = 0.5 * (f64::from(f[0]) + f64::from(f[1]));
-            num += n as f64 * x;
-            den += x;
-        }
-        (num / den).round().max(1.0) as u32
+        crate::halfband::impulse_delay(|io| Self::new(rate).process(io, |f| f))
     }
 
     /// Whether all allpass states have decayed below `-200 dB`.
@@ -215,6 +205,22 @@ fn design(t: f64, attenuation: f64) -> ([f32; MAX], usize) {
         *slot = ((1.0 - x) / (x + 1.0)) as f32;
     }
     (out, n)
+}
+
+/// Whole-frame centroid delay of `process`'s response to a stereo unit impulse
+/// (the oversamplers' latency, used to align parallel chains).
+pub(crate) fn impulse_delay(process: impl FnOnce(&mut [[f32; 2]])) -> u32 {
+    let mut frame = [[0.0f32; 2]; 128];
+    frame[0] = [1.0; 2];
+    process(&mut frame);
+    let (num, den) = frame
+        .iter()
+        .enumerate()
+        .fold((0.0f64, 0.0f64), |(n, d), (i, f)| {
+            let x = 0.5 * (f64::from(f[0]) + f64::from(f[1]));
+            (n + i as f64 * x, d + x)
+        });
+    (num / den).round().max(1.0) as u32
 }
 
 #[cfg(test)]

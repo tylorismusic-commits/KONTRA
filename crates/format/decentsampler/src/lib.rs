@@ -107,8 +107,7 @@ fn relaxed_xml(xml: &str) -> Cow<'_, str> {
     let (mut ctx, mut quote) = (Ctx::Text, None::<u8>);
     let begins = |i: usize, lit: &[u8]| bytes.get(i..i + lit.len()) == Some(lit);
     let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         match ctx {
             Ctx::Text => {
                 if begins(i, b"<!--") {
@@ -152,8 +151,10 @@ fn relaxed_xml(xml: &str) -> Cow<'_, str> {
                         b'"' | b'\'' => quote = Some(b),
                         b'>' => ctx = Ctx::Text,
                         _ if (b.is_ascii_alphabetic() || b == b'_' || b == b':')
-                            && i > 0
-                            && matches!(bytes[i - 1], b'"' | b'\'') =>
+                            && matches!(
+                                i.checked_sub(1).and_then(|p| bytes.get(p)),
+                                Some(b'"' | b'\'')
+                            ) =>
                         {
                             inserts.push(i);
                         }

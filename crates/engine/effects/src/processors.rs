@@ -926,53 +926,30 @@ pub fn shaper(s: &ir::Shaper, rate: u32) -> Shaper {
     Shaper::new(curve(&s.curve), tone(s), rate)
 }
 
-/// A shaper whose sections zero the signal anywhere at its output stage
-/// contributes silence on the wet path (for example a disabled Supercharger
-/// GT with MIX at 0), so it neither delays nor colours the slot.
+/// A shaper zeroed at its output stage (a Supercharger GT at MIX 0) is silent: no delay.
 fn shaper_silent(s: &ir::Shaper) -> bool {
     s.sections
         .iter()
         .any(|(stage, section)| stage == ir::Stage::Out && section.num == [0.0; 3])
 }
 
-/// Processing latency in whole frames added by a slot's effect kind.
-/// Only oversampled nonlinear stages carry latency; parallel buses are
-/// aligned by this so a saturated parallel bus does not comb-filter the dry
-/// buses (Pop Punk's Supercharger GT on its Parallel bus).
+/// Frames of delay a slot's oversampled stages add; aligns parallel buses so a
+/// saturated one (Pop Punk's Supercharger GT) does not comb-filter the dry ones.
 #[must_use]
 pub fn latency(kind: &ir::EffectKind, rate: u32) -> u32 {
     use ir::EffectKind as K;
-    let halfband2 = kontra_dsp::drive::shaper_latency(rate);
-    let halfband = kontra_dsp::drive::halfband_latency(rate);
+    let halfband2 = kontra_dsp::core::simd::drive::Halfband2x::latency(rate);
+    let halfband = kontra_dsp::core::Halfband::latency(rate);
     match kind {
-        K::Shaper(s) => {
-            if shaper_silent(s) {
-                0
-            } else {
-                halfband2
-            }
-        }
-        K::Strip(s) => {
-            if shaper_silent(&s.shaper) {
-                0
-            } else {
-                halfband2
-            }
-        }
-        K::ColorSat(c) => {
-            if c.mix <= 0.0 {
-                0
-            } else {
-                halfband2
-            }
-        }
-        K::AmpStack(_)
-        | K::Superfast100(_)
-        | K::Chainsaw(_)
-        | K::EpPreamps(_)
-        | K::Fuzz(_)
-        | K::BigFuzz(_) => halfband,
-        K::Crush(c) if c.converter.is_some() => kontra_dsp::drive::converter_latency(rate),
+        K::Shaper(s) if shaper_silent(s) => 0,
+        K::Strip(s) if shaper_silent(&s.shaper) => 0,
+        K::ColorSat(c) if c.mix <= 0.0 => 0,
+        K::Shaper(_) | K::Strip(_) | K::ColorSat(_) => halfband2,
+        K::AmpStack(_) | K::Superfast100(_) | K::Chainsaw(_) => halfband,
+        K::EpPreamps(_) | K::Fuzz(_) | K::BigFuzz(_) => halfband,
+        // The converter's 8-frame dry ring: 4 host frames inside the 2x halfband up to 48 kHz.
+        K::Crush(c) if c.converter.is_some() && rate <= 48_000 => halfband + 4,
+        K::Crush(c) if c.converter.is_some() => 8,
         _ => 0,
     }
 }

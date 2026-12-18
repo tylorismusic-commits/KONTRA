@@ -81,17 +81,7 @@ impl Halfband2x {
     /// group delay). Used to align parallel processing chains.
     #[must_use]
     pub fn latency(rate: u32) -> u32 {
-        let mut hb = Self::new(rate);
-        let mut frame = [[1.0f32; 2]; 128];
-        frame[1..].fill([0.0; 2]);
-        hb.process(&mut frame, |f| f);
-        let (mut num, mut den) = (0.0f64, 0.0f64);
-        for (n, f) in frame.iter().enumerate() {
-            let x = 0.5 * (f64::from(f[0]) + f64::from(f[1]));
-            num += n as f64 * x;
-            den += x;
-        }
-        (num / den).round().max(1.0) as u32
+        crate::halfband::impulse_delay(|io| Self::new(rate).process(io, |f| f))
     }
 
     #[must_use]

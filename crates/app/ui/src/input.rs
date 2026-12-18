@@ -648,6 +648,7 @@ pub fn read(
 }
 
 /// Like [`read`], using decoded `pictures` for alpha-threshold hit shapes (`HitShape::Alpha`).
+#[allow(clippy::too_many_arguments)]
 pub fn read_with_pictures(
     ui: &mut Ui,
     face: usize,
