@@ -60,10 +60,24 @@ fn resolve_base(base: &str) -> PathBuf {
     if !name.to_string_lossy().eq_ignore_ascii_case("MIDIFiles") {
         return dir;
     }
+    // Follow `..` and look beside each ancestor, matching the folder name
+    // without regard to case: Windows libraries often spell it `MIDIfiles`
+    // while scripts ask for `MIDIFiles` (or vice versa).
     for ancestor in dir.ancestors().skip(1) {
-        let candidate = ancestor.join(name);
-        if candidate.is_dir() {
-            return candidate;
+        let Ok(canon) = std::fs::canonicalize(ancestor) else {
+            continue;
+        };
+        if let Ok(entries) = std::fs::read_dir(&canon) {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("MIDIFiles")
+                    && entry.path().is_dir()
+                {
+                    return entry.path();
+                }
+            }
         }
     }
     dir
@@ -327,6 +341,23 @@ mod tests {
             cols[0].picked,
             cols[0].entries.iter().position(|e| e.name == "groove.mid")
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parent_relative_midi_folder_matches_case_insensitively() {
+        let root =
+            std::env::temp_dir().join(format!("kontra-midifiles-krimh-{}", std::process::id()));
+        let midi = root.join("MIDIfiles");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&midi).unwrap();
+        std::fs::create_dir_all(root.join("Instruments")).unwrap();
+        std::fs::write(midi.join("demo.mid"), b"").unwrap();
+        let base = format!("{}/Instruments/../MIDIFiles/", root.display());
+        let cols = columns(&base, &base, model::Files::Midi);
+        assert_eq!(cols.len(), 1);
+        assert_eq!(cols[0].dir, std::fs::canonicalize(&midi).unwrap());
+        assert!(cols[0].entries.iter().any(|e| e.name == "demo.mid"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

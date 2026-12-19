@@ -1180,9 +1180,25 @@ impl Interface {
                 }
                 outer.unwrap_or(root_group)
             };
+            // Unparented script controls default to the front layer; panels
+            // from a performance view may carry a higher explicit layer.
+            let root_z = self
+                .widgets
+                .iter()
+                .filter(|w| w.parent.is_none() && matches!(w.kind, Kind::Panel))
+                .map(|w| w.z)
+                .max()
+                .unwrap_or(0);
             out.sort_by_key(|n| {
                 let w = self.widgets.get(n.0);
-                (w.map(|w| (w.z, group(n.0, w), rank(w))), n.0)
+                let z = w.map_or(0, |w| {
+                    if w.parent.is_none() && !matches!(w.kind, Kind::Panel) {
+                        w.z.max(root_z)
+                    } else {
+                        w.z
+                    }
+                });
+                (w.map(|w| (z, group(n.0, w), rank(w))), n.0)
             });
             return out;
         }
@@ -1763,6 +1779,39 @@ mod tests {
         assert!(
             browser < small,
             "ordinary labels keep their native priority above file selectors: {order:?}"
+        );
+    }
+
+    #[test]
+    fn root_controls_stay_above_children_of_higher_z_panels() {
+        let mut ui = sample();
+        ui.z_order = ZOrder::Global;
+        let mut panel = Widget::new("$midi", PageRef(0), Rect::new(0, 0, 0, 0), Kind::Panel);
+        panel.z = 1;
+        let mut background =
+            Widget::new("$midi_bg", PageRef(0), Rect::new(0, 0, 20, 20), Kind::Label);
+        background.parent = Some(WidgetRef(0));
+        background.z = 1;
+        let mut front = Widget::new("$mixer", PageRef(0), Rect::new(0, 0, 0, 0), Kind::Panel);
+        front.z = 2;
+        let selector = Widget::new(
+            "$selector",
+            PageRef(0),
+            Rect::new(0, 0, 20, 20),
+            Kind::FileSelector {
+                base_path: None,
+                files: Files::Midi,
+                column_width: None,
+                tops: Vec::new(),
+            },
+        );
+        ui.widgets = vec![panel, background, front, selector];
+        let order = ui.draw_order(PageRef(0));
+        let background = order.iter().position(|w| w.0 == 1).unwrap();
+        let selector = order.iter().position(|w| w.0 == 3).unwrap();
+        assert!(
+            selector > background,
+            "unparented selector stays above a z=1 panel's background: {order:?}"
         );
     }
 
