@@ -44,6 +44,8 @@ pub struct Rack {
     levels: Box<[Levels]>,
     /// Per slot, frames its input and output have both been silent.
     quiet: Box<[usize]>,
+    /// Per slot delay lines aligning the dry path with oversampled wet latency.
+    dry_align: Box<[DryAlign]>,
     /// Per slot, last `(EffectKind, tempo.to_bits())` passed to `Processor::set`
     /// so unchanged spans skip redundant coefficient/delay recomputation.
     last_wet: Box<[Option<(ir::EffectKind, u32)>]>,
@@ -226,6 +228,33 @@ impl Live<'_> {
     }
 }
 
+/// Delays a wet slot's parallel dry path to the wet processor's latency, so
+/// the mix does not comb-filter (Supercharger GT's dry/wet blend).
+struct DryAlign {
+    left: kontra_dsp::core::DelayLine,
+    right: kontra_dsp::core::DelayLine,
+}
+impl DryAlign {
+    fn new() -> Self {
+        Self {
+            left: kontra_dsp::core::DelayLine::new(32),
+            right: kontra_dsp::core::DelayLine::new(32),
+        }
+    }
+    #[inline]
+    fn delay(&mut self, io: &mut [[f32; 2]], frames: usize) {
+        if frames == 0 {
+            return;
+        }
+        for frame in io {
+            self.left.push(frame[0]);
+            self.right.push(frame[1]);
+            frame[0] = self.left.read_int(frames);
+            frame[1] = self.right.read_int(frames);
+        }
+    }
+}
+
 impl Rack {
     /// `impulses` are the plan's convolution responses. Not real-time.
     pub fn new(slots: &[Option<ir::Effect>], rate: u32, impulses: &[Option<Response>]) -> Self {
@@ -268,6 +297,7 @@ impl Rack {
             // A new processor holds nothing: it sleeps until its first sound,
             // instead of convolving silence for a whole response first.
             quiet: vec![usize::MAX; slots.len()].into(),
+            dry_align: (0..slots.len()).map(|_| DryAlign::new()).collect(),
             last_wet: vec![None; slots.len()].into(),
             effect_mod_mask,
             has_high_effect_mods,
@@ -1204,6 +1234,12 @@ impl Rack {
         }
         let e = modulated.as_ref().unwrap_or(base);
         let sleep_tail = self.slot_sleep_frames(&e.kind, None);
+        let latency = kontra_effects::processors::latency(&e.kind, self.rate) as usize;
+        // Supercharger GT's tone sections sit around its oversampled
+        // saturator; its effective wet delay is one frame beyond the rounded
+        // oversampler latency, and Kontakt compensates its dry path by 4.
+        let dry_latency =
+            latency + usize::from(latency != 0 && matches!(e.kind, ir::EffectKind::Strip(_)));
         let (Some(dsp), Some(levels), Some(quiet)) = (
             self.dsp.get_mut(n),
             self.levels.get_mut(n),
@@ -1313,6 +1349,11 @@ impl Rack {
                         if deaf {
                             // The input still passes at the dry level.
                             wet_chunk.fill([0.0; 2]);
+                            if e.dry != 0.0 && dry_latency != 0 {
+                                if let Some(align) = self.dry_align.get_mut(n) {
+                                    align.delay(io_chunk, dry_latency);
+                                }
+                            }
                             levels.mix(io_chunk, wet_chunk, e.dry, e.output);
                             if !chunk_silent {
                                 all_out_silent = false;
@@ -1339,6 +1380,11 @@ impl Rack {
                         0
                     };
                     if !(chunk_silent && wet_silent) {
+                        if e.dry != 0.0 && dry_latency != 0 {
+                            if let Some(align) = self.dry_align.get_mut(n) {
+                                align.delay(io_chunk, dry_latency);
+                            }
+                        }
                         levels.mix(io_chunk, wet_chunk, e.dry, e.output);
                         all_out_silent = false;
                     } else {
@@ -1992,5 +2038,20 @@ mod tests {
             "25 Hz fast sine max error exceeded 1e-4: {}",
             worst[2]
         );
+    }
+    #[test]
+    fn dry_alignment_delays_by_whole_frames() {
+        let mut align = super::DryAlign::new();
+        let mut io = [[1.0_f32, -1.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]];
+        for frame in &mut io {
+            align.delay(std::slice::from_mut(frame), 3);
+        }
+        assert_eq!(io[0], [0.0, 0.0]);
+        assert_eq!(io[1], [0.0, 0.0]);
+        assert_eq!(io[2], [0.0, 0.0]);
+        assert_eq!(io[3], [1.0, -1.0]);
+        let mut direct = [[0.25_f32, -0.5]];
+        align.delay(&mut direct[..], 0);
+        assert_eq!(direct[0], [0.25, -0.5]);
     }
 }
