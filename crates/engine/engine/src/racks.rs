@@ -296,24 +296,10 @@ impl Engine {
                 bus.rack.slots = std::mem::take(slots);
             }
         }
-        let mut all_buses_asleep = true;
-        if !has_group_inputs {
+        let all_buses_asleep = {
             let (dl, db) = (&mut self.bus_dirty_len, &mut self.dirty_buses);
-            for (bi, bus) in self.buses.iter().enumerate() {
-                let asleep = bus.rack.is_asleep();
-                all_buses_asleep &= asleep;
-                if bus.rack.active() && !asleep {
-                    crate::filters::mark_dirty(dl, db, bi, len);
-                }
-                if !asleep || dl.get(bi).copied().unwrap_or(0) > 0 {
-                    for s in bus.sends.iter().filter(|s| s.bus > bi) {
-                        crate::filters::mark_dirty(dl, db, s.bus, len);
-                    }
-                }
-            }
-        } else {
-            all_buses_asleep = self.buses.iter().all(|b| b.rack.is_asleep());
-        }
+            mark_rendered_buses_dirty(&self.buses, len, has_group_inputs, dl, db)
+        };
         let is_silent = |buf: &[[f32; 2]]| buf.iter().all(|&f| f == [0.0; 2]);
         for (bi, pb) in self.plan.buses.iter().enumerate() {
             let Some(ov) = self.bus_outputs.get(bi).copied().flatten() else {
@@ -658,5 +644,83 @@ impl Engine {
     #[inline]
     pub fn is_in_rt_worker() -> bool {
         pool::is_in_rt_worker()
+    }
+}
+
+/// Marks buses whose mix buffers must be cleared before the next span.
+///
+/// A bus's latency-compensation delay can leave its output non-silent even when
+/// its rack is bypassed or asleep. Its mix buffer must still be marked dirty,
+/// or the retained output would feed back through the delay span after span.
+fn mark_rendered_buses_dirty(
+    buses: &[kontra_racks::bus::BusState],
+    len: usize,
+    has_group_inputs: bool,
+    busy: &mut [usize],
+    dirty: &mut Vec<usize>,
+) -> bool {
+    let mut all_buses_asleep = true;
+    for (bi, bus) in buses.iter().enumerate() {
+        let asleep = bus.rack.is_asleep();
+        let mix_nonzero = bus
+            .mix
+            .get(..len)
+            .is_some_and(|m| m.iter().any(|&f| f != [0.0; 2]));
+        if !has_group_inputs {
+            all_buses_asleep &= asleep;
+            if (bus.rack.active() && !asleep) || mix_nonzero {
+                crate::filters::mark_dirty(busy, dirty, bi, len);
+            }
+            if !asleep || busy.get(bi).copied().unwrap_or(0) > 0 {
+                for s in bus.sends.iter().filter(|s| s.bus > bi) {
+                    crate::filters::mark_dirty(busy, dirty, s.bus, len);
+                }
+            }
+        } else if mix_nonzero {
+            crate::filters::mark_dirty(busy, dirty, bi, len);
+        }
+    }
+    if has_group_inputs {
+        return buses.iter().all(|b| b.rack.is_asleep());
+    }
+    all_buses_asleep
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kontra_plan::Plan;
+    use kontra_racks::bus::BusState;
+
+    #[test]
+    fn bypassed_latency_bus_with_audio_mix_is_marked_dirty() {
+        let mut plan = Plan::new(Vec::new(), 1);
+        let mut aux = plan.buses[0].clone();
+        aux.inserts = vec![Some(ir::Effect {
+            kind: ir::EffectKind::Shaper(ir::Shaper {
+                pre_lowpass_hz: None,
+                curve: ir::DriveCurve::Soft(0.5),
+                lowpass_hz: None,
+                highpass_hz: None,
+                sections: ir::Sections::NONE,
+            }),
+            bypass: true,
+            output: 1.0,
+            dry: 0.0,
+        })];
+        plan.buses.push(aux);
+        let mut buses = BusState::all(&plan, 48_000);
+        assert!(buses[1].rack.is_asleep());
+        assert!(!buses[1].rack.active());
+        // Output left in the mix by the global compensation delay.
+        buses[1].mix[0] = [0.25, -0.25];
+        let mut busy = vec![0; buses.len()];
+        let mut dirty = Vec::with_capacity(buses.len());
+        mark_rendered_buses_dirty(&buses, 64, false, &mut busy, &mut dirty);
+        assert!(
+            dirty.contains(&1),
+            "latency-compensated bus mix must clear on the next span"
+        );
+        assert!(busy[1] >= 64);
     }
 }

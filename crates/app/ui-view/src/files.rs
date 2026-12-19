@@ -45,9 +45,33 @@ pub struct Column {
 
 /// The columns a selector at `base` shows with `path` selected: the base
 /// folder, then each folder on the way to `path`.
+/// Resolves a script's base path. Some patches build their MIDI file selector
+/// from the patch folder (`.../Instruments/MIDIFiles/`) while the library keeps
+/// `MIDIFiles/` at its root. When that base does not exist, try the same folder
+/// name beside each ancestor before giving up.
+fn resolve_base(base: &str) -> PathBuf {
+    let dir = PathBuf::from(base);
+    if dir.is_dir() {
+        return dir;
+    }
+    let Some(name) = dir.file_name() else {
+        return dir;
+    };
+    if !name.to_string_lossy().eq_ignore_ascii_case("MIDIFiles") {
+        return dir;
+    }
+    for ancestor in dir.ancestors().skip(1) {
+        let candidate = ancestor.join(name);
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    dir
+}
+
 #[must_use]
 pub fn columns(base: &str, path: &str, files: model::Files) -> Vec<Column> {
-    let mut dir = PathBuf::from(base);
+    let mut dir = resolve_base(base);
     let rest = Path::new(path)
         .strip_prefix(&dir)
         .ok()
@@ -275,4 +299,34 @@ fn icon(
         }
     }
     stack(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_library_midi_folder_falls_back_to_its_ancestor() {
+        let root = std::env::temp_dir().join(format!("kontra-midifiles-{}", std::process::id()));
+        let midi = root.join("MIDIFiles");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&midi).unwrap();
+        std::fs::write(midi.join("groove.mid"), b"").unwrap();
+        let missing = root.join("Instruments").join("MIDIFiles");
+        let base = format!("{}/", missing.display());
+        let cols = columns(&base, &base, model::Files::Midi);
+        assert_eq!(cols.len(), 1);
+        assert_eq!(cols[0].dir, midi);
+        assert!(cols[0].entries.iter().any(|e| e.name == "groove.mid"));
+        assert_eq!(cols[0].picked, None);
+
+        let picked = midi.join("groove.mid");
+        let cols = columns(&base, &picked.to_string_lossy(), model::Files::Midi);
+        assert_eq!(cols[0].dir, midi);
+        assert_eq!(
+            cols[0].picked,
+            cols[0].entries.iter().position(|e| e.name == "groove.mid")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
