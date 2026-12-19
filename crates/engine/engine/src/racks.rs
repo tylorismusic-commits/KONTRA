@@ -248,10 +248,8 @@ impl Engine {
         } else {
             0
         };
-        let mut saved_slots: [(usize, Box<[Option<ir::Effect>]>); 64] =
-            std::array::from_fn(|_| (0, Box::default()));
-        let mut saved_count = 0usize;
         if parallel_mask != 0
+            && !pool::is_in_rt_worker()
             && pool::with_active_pool(|rt_pool| {
                 if rt_pool.workers() == 0 || pool::is_in_rt_worker() {
                     return false;
@@ -265,20 +263,24 @@ impl Engine {
                         if let Some(mix) = bus.mix.get_mut(..len) {
                             bus.rack.process(mix, &mut [], live.tempo);
                         }
+                        bus.processed = true;
                     },
                 );
                 true
             })
         {
-            let mut bits = parallel_mask;
-            while bits != 0 {
-                let bi = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                if let (Some(bus), Some(entry)) =
-                    (self.buses.get_mut(bi), saved_slots.get_mut(saved_count))
-                {
-                    *entry = (bi, std::mem::take(&mut bus.rack.slots));
-                    saved_count += 1;
+            // A deferred Sends slot taps the post-rack, pre-fader mix. The
+            // parallel pass left that signal in `bus.mix`; fold its send
+            // taps serially in bus order before the graph fader/balance runs.
+            for bi in 0..self.buses.len() {
+                if (parallel_mask & (1u64 << bi)) == 0 {
+                    continue;
+                }
+                let Some(bus) = self.buses.get_mut(bi) else {
+                    continue;
+                };
+                if let Some(mix) = bus.mix.get(..len) {
+                    bus.rack.apply_deferred_sends(mix, &mut self.taps);
                 }
             }
         }
@@ -291,9 +293,11 @@ impl Engine {
         if let Some(active) = stems.get_mut(..count) {
             graph.process(len, self.tempo, Some(buses), active);
         }
-        for (bi, slots) in saved_slots.iter_mut().take(saved_count) {
-            if let Some(bus) = self.buses.get_mut(*bi) {
-                bus.rack.slots = std::mem::take(slots);
+        for bi in 0..self.buses.len() {
+            if (parallel_mask & (1u64 << bi)) != 0
+                && let Some(bus) = self.buses.get_mut(bi)
+            {
+                bus.processed = false;
             }
         }
         let all_buses_asleep = {
@@ -391,11 +395,62 @@ impl Engine {
             } else {
                 if self.rack.active() || self.sends.iter().any(Rack::active) {
                     run_rack(&mut self.rack, main_span, &mut self.taps, main_silent);
-                    for (send, tap) in self.sends.iter_mut().zip(&mut self.taps) {
-                        if let Some(tap) = tap.get_mut(..len).filter(|_| send.active()) {
-                            let s = is_silent(tap);
-                            if run_rack(send, tap, &mut [], s) {
-                                kontra_dsp::core::simd::mix_scaled_stereo(main_span, tap, 1.0, 1.0);
+                    let mut send_mask = 0u64;
+                    for (n, send) in self.sends.iter().enumerate().take(64) {
+                        if send.active() {
+                            send_mask |= 1u64 << n;
+                        }
+                    }
+                    let mut sends_parallel = false;
+                    if self.sends.len() <= 64
+                        && send_mask.count_ones() >= 2
+                        && !pool::is_in_rt_worker()
+                    {
+                        sends_parallel = pool::with_active_pool(|rt_pool| {
+                            if rt_pool.workers() == 0 || pool::is_in_rt_worker() {
+                                return false;
+                            }
+                            let tempo = self.tempo;
+                            rt_pool.parallel_for_mask_mut_zip(
+                                &mut self.sends,
+                                &mut self.taps,
+                                send_mask,
+                                2,
+                                |_n, send, tap| {
+                                    if let Some(tap) = tap.get_mut(..len) {
+                                        let s = is_silent(tap);
+                                        if s && send.is_asleep() {
+                                            send.tick_asleep(len);
+                                        } else {
+                                            send.process(tap, &mut [], tempo);
+                                        }
+                                    }
+                                },
+                            );
+                            true
+                        });
+                        if sends_parallel {
+                            for (send, tap) in self.sends.iter().zip(&self.taps) {
+                                if send.active()
+                                    && let Some(tap) = tap.get(..len)
+                                    && !is_silent(tap)
+                                {
+                                    kontra_dsp::core::simd::mix_scaled_stereo(
+                                        main_span, tap, 1.0, 1.0,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if !sends_parallel {
+                        for (send, tap) in self.sends.iter_mut().zip(&mut self.taps) {
+                            if let Some(tap) = tap.get_mut(..len).filter(|_| send.active()) {
+                                let s = is_silent(tap);
+                                if run_rack(send, tap, &mut [], s) {
+                                    kontra_dsp::core::simd::mix_scaled_stereo(
+                                        main_span, tap, 1.0, 1.0,
+                                    );
+                                }
                             }
                         }
                     }

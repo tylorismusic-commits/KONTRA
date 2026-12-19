@@ -141,6 +141,8 @@ pub struct BusState {
     pub enabled: bool,
     /// Its rack, on what it carries.
     pub rack: Rack,
+    /// Set for this span when the rack already ran on an RT worker.
+    pub processed: bool,
     /// -1..=1 balance after the rack.
     pub pan: f32,
     /// Pan and volume changes glide as measured natively: each channel's
@@ -355,6 +357,7 @@ impl BusState {
                 &b.blends,
             )
             .with_lfos(&b.lfos),
+            processed: false,
             pan: b.pan,
             balance: kontra_dsp::core::Fader::new(rate, 0.0, 50.0),
             fader: kontra_dsp::core::Fader::new(rate, 3.7, 0.0),
@@ -462,7 +465,7 @@ pub fn run(
     }
     bus.scales = scales;
     if let Some(mix) = bus.mix.get_mut(..len) {
-        if !has_pre_fx {
+        if !has_pre_fx && !bus.processed {
             bus.rack.follow(live);
         }
         if bus.latency_target > 0 {
@@ -479,8 +482,10 @@ pub fn run(
             bus.compensate
                 .set_delay(bus.latency_target.saturating_sub(active));
         }
-        bus.rack
-            .process_with_sidechain_buses(mix, earlier, taps, live.tempo);
+        if !bus.processed {
+            bus.rack
+                .process_with_sidechain_buses(mix, earlier, taps, live.tempo);
+        }
         bus.compensate.process(mix);
     }
     if bus.idle(len) {
@@ -860,12 +865,17 @@ pub fn independent_active_bus_mask(buses: &[BusState], len: usize) -> u64 {
 }
 
 fn rack_is_parallel_safe(rack: &Rack) -> bool {
+    if !rack.can_defer_sends() {
+        return false;
+    }
     for slot in &rack.slots {
         let Some(effect) = slot.as_ref().filter(|e| !e.bypass) else {
             continue;
         };
         match &effect.kind {
-            ir::EffectKind::Sends(_) => return false,
+            // A sends slot is the last active slot (checked above); its tap
+            // writes run after the parallel rack pass from the same pre-fader mix.
+            ir::EffectKind::Sends(_) => {}
             ir::EffectKind::Compressor(c) if c.sidechain_bus.is_some() => return false,
             ir::EffectKind::Gate(g) if g.sidechain_bus.is_some() => return false,
             ir::EffectKind::MultibandComp(m) if m.sidechain_bus.is_some() => return false,

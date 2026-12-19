@@ -436,12 +436,124 @@ impl ModDelay {
         }
         written
     }
+    /// Fast path for the shallow static stereo delay used as ELE's group
+    /// alignment delay: one unmodulated wet head, unity input/output
+    /// matrices, no feedback, filters, shaping or noise. Builds a contiguous
+    /// window from the old ring tail plus this chunk's input, then evaluates
+    /// the same cubic as [`Self::read`] without per-frame ring lookups.
+    fn try_simple(&mut self, io: &mut [[f32; 2]], n: usize, mut written: f32) -> Option<f32> {
+        const ID: [[f32; 2]; 2] = [[1.0, 0.0], [0.0, 1.0]];
+        const ZERO2: [f32; 2] = [0.0; 2];
+        if self.replika.is_some()
+            || self.s.second_head
+            || self.s.direct != 0.0
+            || self.s.depth_ms != 0.0
+            || self.s.lfo_hz != 0.0
+            || self.s.input != ID
+            || self.s.output != ID
+            || self.s.feedback != [[0.0; 2]; 2]
+            || self.s.shape.len() > 1
+            || self.s.noise != ZERO2
+            || self.cut.is_some()
+            || self.shelf.is_some()
+            || self.body.iter().any(Option::is_some)
+            || self.damping != 1.0
+            || self.low_cut != 0.0
+            || self.hp != [[0.0; 2]; 2]
+            || n == 0
+        {
+            return None;
+        }
+        let len = self.ring.len();
+        let longest = len.saturating_sub(3) as f32;
+        let per_ms = 0.001 * self.rate;
+        let target = (self.s.ms * per_ms).max(0.0).min(longest);
+        if self.delay.is_some_and(|d| d != target) {
+            return None;
+        }
+        let spread = [-self.s.spread_ms * per_ms, self.s.spread_ms * per_ms];
+        let v0 = (target + spread[0]).max(2.0).min(longest);
+        let v1 = (target + spread[1]).max(2.0).min(longest);
+        let (w0, w1) = (v0 as usize, v1 as usize);
+        let (t0, t1) = (v0 - w0 as f32, v1 - w1 as f32);
+        let prefix = w0.max(w1) + 3;
+        if prefix + n > 512 || prefix > len {
+            return None;
+        }
+        let mut buf = [[0.0f32; 2]; 512];
+        if self.at >= prefix {
+            let old = self.ring.get(self.at - prefix..self.at)?;
+            buf.get_mut(..prefix)?.copy_from_slice(old);
+        } else {
+            for k in 0..prefix {
+                let idx = (self.at + len - prefix + k) % len;
+                if let (Some(dst), Some(src)) = (buf.get_mut(k), self.ring.get(idx)) {
+                    *dst = *src;
+                }
+            }
+        }
+        let mut new = [[0.0f32; 2]; SPAN];
+        for (f, frame) in io.iter().take(n).enumerate() {
+            let line = [flush(frame[0]), flush(frame[1])];
+            written = written.max(line[0].abs()).max(line[1].abs());
+            if let Some(slot) = new.get_mut(f) {
+                *slot = line;
+            }
+            if let Some(slot) = buf.get_mut(prefix + f) {
+                *slot = line;
+            }
+        }
+        let eval = |win: &[[f32; 2]], t: f32, c: usize| -> f32 {
+            let (ym1, y0, y1, y2) = (win[3][c], win[2][c], win[1][c], win[0][c]);
+            let a = -0.5 * ym1 + 1.5 * y0 - 1.5 * y1 + 0.5 * y2;
+            let b = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
+            let k = -0.5 * ym1 + 0.5 * y1;
+            ((a * t + b) * t + k) * t + y0
+        };
+        let base0 = prefix - w0 - 2;
+        let base1 = prefix - w1 - 2;
+        let mut lp = self.lp;
+        for (f, frame) in io.iter_mut().take(n).enumerate() {
+            let win0 = buf.get(base0 + f..base0 + f + 4)?;
+            let win1 = buf.get(base1 + f..base1 + f + 4)?;
+            let xl = eval(win0, t0, 0);
+            let xr = eval(win1, t1, 1);
+            let l0 = flush(lp[0][0] + (xl - lp[0][0]) * self.damping);
+            let l1 = flush(lp[0][1] + (xr - lp[0][1]) * self.damping);
+            lp[0] = [l0, l1];
+            *frame = [l0, l1];
+        }
+        self.lp = lp;
+        if self.at + n <= len {
+            if let (Some(dst), Some(src)) = (self.ring.get_mut(self.at..self.at + n), new.get(..n))
+            {
+                dst.copy_from_slice(src);
+            }
+        } else {
+            for (f, frame) in new.iter().take(n).enumerate() {
+                let idx = (self.at + f) % len;
+                if let Some(dst) = self.ring.get_mut(idx) {
+                    *dst = *frame;
+                }
+            }
+        }
+        self.at = (self.at + n) % len;
+        self.delay = Some(target);
+        self.written = written;
+        Some(written)
+    }
+
     #[allow(
         clippy::indexing_slicing,
         reason = "hot DSP loop over fixed-size per-channel/per-line arrays and span-sized buffers"
     )]
     fn span<const H: usize>(&mut self, io: &mut [[f32; 2]], mut written: f32) -> f32 {
         let n = io.len().min(SPAN);
+        if H == 1
+            && let Some(w) = self.try_simple(io, n, written)
+        {
+            return w;
+        }
         let per_ms = 0.001 * self.rate;
         let len = self.ring.len();
         let longest = len.saturating_sub(3) as f32;

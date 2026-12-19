@@ -49,6 +49,9 @@ pub struct Rack {
     /// Per slot, last `(EffectKind, tempo.to_bits())` passed to `Processor::set`
     /// so unchanged spans skip redundant coefficient/delay recomputation.
     last_wet: Box<[Option<(ir::EffectKind, u32)>]>,
+    /// Whether the last `process_with_sidechain` pass left its input silent
+    /// at the point a trailing `Sends` slot would tap it.
+    sends_silent: bool,
     /// Bitmask of slots `0..64` targeted by at least one `EffectParam` mod route.
     effect_mod_mask: u64,
     /// True if any `EffectParam` mod route targets a slot index `>= 64`.
@@ -299,6 +302,7 @@ impl Rack {
             quiet: vec![usize::MAX; slots.len()].into(),
             dry_align: (0..slots.len()).map(|_| DryAlign::new()).collect(),
             last_wet: vec![None; slots.len()].into(),
+            sends_silent: true,
             effect_mod_mask,
             has_high_effect_mods,
             send_live_mask,
@@ -1137,6 +1141,7 @@ impl Rack {
         tempo: f32,
     ) {
         if io.is_empty() || self.slots.is_empty() {
+            self.sends_silent = true;
             return;
         }
         let pgm_scale = self.sidechain_scale(None);
@@ -1155,11 +1160,13 @@ impl Rack {
         if self.slots.len() <= 64 {
             let mut mask = self.active_mask_low();
             if mask == 0 {
+                self.sends_silent = true;
                 return;
             }
             let mut io_silent = is_silent(io);
             if io_silent && sidechain.is_none_or(is_silent) && self.is_asleep() {
                 self.tick_asleep(io.len());
+                self.sends_silent = true;
                 return;
             }
             while mask != 0 {
@@ -1177,10 +1184,12 @@ impl Rack {
                 };
                 io_silent = self.process_slot(n, io, sc, taps, tempo, io_silent);
             }
+            self.sends_silent = io_silent;
         } else {
             let mut io_silent = is_silent(io);
             if io_silent && sidechain.is_none_or(is_silent) && self.is_asleep() {
                 self.tick_asleep(io.len());
+                self.sends_silent = true;
                 return;
             }
             for n in 0..self.slots.len() {
@@ -1203,6 +1212,7 @@ impl Rack {
                     io_silent = self.process_slot(n, io, sc, taps, tempo, io_silent);
                 }
             }
+            self.sends_silent = io_silent;
         }
     }
 
@@ -1410,6 +1420,74 @@ impl Rack {
             levels.matrix(io, effects::matrix(e));
         }
         io_silent
+    }
+
+    /// Whether an active slot is a `Sends` tap writer (shared tap buffers
+    /// make a rack with one unsuitable for untapped parallel processing).
+    #[inline]
+    pub fn touches_taps(&self) -> bool {
+        self.slots
+            .iter()
+            .flatten()
+            .any(|e| !e.bypass && matches!(e.kind, ir::EffectKind::Sends(_)))
+    }
+
+    /// Whether a tap-writing `Sends` slot is the last active transform, so
+    /// its tap contribution can be applied after the rest of the rack runs.
+    #[inline]
+    pub fn can_defer_sends(&self) -> bool {
+        let mut seen = false;
+        for slot in &self.slots {
+            let Some(e) = slot.as_ref().filter(|e| !e.bypass) else {
+                continue;
+            };
+            if matches!(e.kind, ir::EffectKind::Sends(_)) {
+                seen = true;
+            } else if seen {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Adds the tap writes a deferred `Sends` slot would have made at its
+    /// position in the rack. The slot's output/dry matrix was already folded
+    /// into the parallel rack pass, so only the shared tap mix is needed here.
+    pub fn apply_deferred_sends(&self, io: &[[f32; 2]], taps: &mut [Box<[[f32; 2]]>]) {
+        if io.is_empty() || taps.is_empty() || self.sends_silent {
+            return;
+        }
+        for (n, slot) in self.slots.iter().enumerate() {
+            let Some(base) = slot.as_ref().filter(|e| !e.bypass) else {
+                continue;
+            };
+            if !matches!(base.kind, ir::EffectKind::Sends(_)) {
+                continue;
+            }
+            let mut modulated = None;
+            if self.slot_has_mod(n) {
+                for (m, &amount) in self.mods.iter().zip(self.amounts.iter()) {
+                    if let ir::ModRoute {
+                        target: ir::ParamAddr::EffectParam { insert, param },
+                        ..
+                    } = *m
+                        && usize::from(insert) == n
+                    {
+                        param.add_to(modulated.get_or_insert_with(|| base.clone()), amount);
+                    }
+                }
+            }
+            let e = modulated.as_ref().unwrap_or(base);
+            let ir::EffectKind::Sends(levels) = &e.kind else {
+                continue;
+            };
+            for (tap, &level) in taps.iter_mut().zip(levels) {
+                if level == 0.0 {
+                    continue;
+                }
+                kontra_dsp::core::simd::mix_scaled_stereo(tap, io, level, level);
+            }
+        }
     }
 
     /// Whether any slot is active (a send slot with nothing in it returns nothing).
@@ -2053,5 +2131,40 @@ mod tests {
         let mut direct = [[0.25_f32, -0.5]];
         align.delay(&mut direct[..], 0);
         assert_eq!(direct[0], [0.25, -0.5]);
+    }
+
+    #[test]
+    fn deferred_sends_match_inline_taps_and_audio() {
+        let gain = ir::Effect {
+            kind: ir::EffectKind::Gain(0.5),
+            bypass: false,
+            output: 1.0,
+            dry: 0.0,
+        };
+        let sends = ir::Effect {
+            kind: ir::EffectKind::Sends([0.25, 0.5, 0.75, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            bypass: false,
+            output: 1.0,
+            dry: 0.0,
+        };
+        let slots = [Some(gain.clone()), Some(sends.clone())];
+        let mut inline = Rack::new(&slots, RATE, &[]);
+        let mut deferred = Rack::new(&slots, RATE, &[]);
+        assert!(deferred.can_defer_sends());
+        let mut a = vec![[0.4, -0.3]; SPAN];
+        let mut b = a.clone();
+        let mut t_inline: Vec<Box<[[f32; 2]]>> =
+            (0..8).map(|_| vec![[0.0; 2]; SPAN].into()).collect();
+        let mut t_deferred: Vec<Box<[[f32; 2]]>> =
+            (0..8).map(|_| vec![[0.0; 2]; SPAN].into()).collect();
+        inline.process(&mut a, &mut t_inline, 120.0);
+        deferred.process(&mut b, &mut [], 120.0);
+        assert!(!deferred.sends_silent);
+        deferred.apply_deferred_sends(&b, &mut t_deferred);
+        assert_eq!(a, b);
+        assert_eq!(t_inline, t_deferred);
+
+        let reordered = Rack::new(&[Some(sends), Some(gain)], RATE, &[]);
+        assert!(!reordered.can_defer_sends());
     }
 }
