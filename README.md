@@ -82,6 +82,7 @@ The core, generally useful fixes are also proposed upstream in [DerpcatMusic/KON
 ### What is changed
 
 - **GGD/OKW fixes:** OKW XY fader dragging, Modern & Massive kit-lock persistence across snapshot recall, mode-1 array Data-folder/sigil handling, OKW/Pop Punk bus-compressor and fader/wheel translation, parallel bus latency alignment, and restored multi-part rack header order.
+- **Deviant Drums Free / Kontakt 8 parity:** KSP bypass flags now preserve `-1` as bypassed instead of clamping it to active, so compressor/reverb/Inverter racks stay off on load and the kit plays cleanly; KSP page panels now stack by panel order so the Drum View kit art covers the hidden mixer page as in Kontakt 8.
 - **Single-kit UX:** Save preset button in single-library mode, Rename/Delete controls in the Save sheet, resizable kit windows with consistent face scaling, and optional `"keyboard": true` to pin the on-screen piano keyboard along the bottom.
 - **Graphics:** larger GPU image atlas (8192), decoded pictures capped at 2× device pixels, exact affine picture geometry for resized kit art and OKW overlays, and smoother picture handling while resizing.
 - **Standalone / host:** persistent standalone BPM with wheel/arrow and editable tempo controls; CLAP/VST3 note-name reporting (including VST3 drum pitch names); corrected duplicate CLAP MIDI ports.

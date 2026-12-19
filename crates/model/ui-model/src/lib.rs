@@ -1150,9 +1150,39 @@ impl Interface {
                     i16::from(global_paint_rank(&w.kind)) * 2
                 }
             };
+            // Kontakt paints each top-level panel's subtree as one stacking
+            // group, in panel declaration order. Unparented controls
+            // (navigation and other root-level overlays) sort with the last
+            // top-level panel, keeping them in front of page panels while
+            // still following widget-type priority against that panel's own
+            // contents. Nested panels add no stacking level of their own:
+            // they belong to their outermost panel's group. A widget's global
+            // Z_LAYER still crosses these group boundaries.
+            let root_group = self
+                .widgets
+                .iter()
+                .rposition(|w| w.parent.is_none() && matches!(w.kind, Kind::Panel))
+                .unwrap_or(0);
+            let group = |n: usize, w: &Widget| -> usize {
+                if w.parent.is_none() {
+                    return if matches!(w.kind, Kind::Panel) {
+                        n
+                    } else {
+                        root_group
+                    };
+                }
+                let mut at = w.parent;
+                let mut outer = None;
+                for _ in 0..self.widgets.len() {
+                    let Some(parent) = at else { break };
+                    outer = Some(parent.0);
+                    at = self.widgets.get(parent.0).and_then(|p| p.parent);
+                }
+                outer.unwrap_or(root_group)
+            };
             out.sort_by_key(|n| {
                 let w = self.widgets.get(n.0);
-                (w.map(|w| (w.z, rank(w))), n.0)
+                (w.map(|w| (w.z, group(n.0, w), rank(w))), n.0)
             });
             return out;
         }
@@ -1575,6 +1605,45 @@ mod tests {
         assert!(
             !ui.visible(WidgetRef(1)),
             "global layers retain inherited hiding"
+        );
+    }
+
+    #[test]
+    fn ksp_panel_groups_stack_by_panel_declaration_and_root_controls_stay_in_front() {
+        let page = PageRef(0);
+        let mut panel_a = Widget::new("$page_a", page, Rect::new(0, 0, 0, 0), Kind::Panel);
+        panel_a.parent = None;
+        let mut slider = Widget::new(
+            "$page_a_slider",
+            page,
+            Rect::new(0, 0, 100, 20),
+            Kind::Slider {
+                range: Range::default(),
+                orientation: Orientation::Horizontal,
+            },
+        );
+        slider.parent = Some(WidgetRef(0));
+        let panel_b = Widget::new("$page_b", page, Rect::new(0, 0, 0, 0), Kind::Panel);
+        let mut photo = Widget::new(
+            "$page_b_photo",
+            page,
+            Rect::new(0, 0, 633, 400),
+            Kind::Label,
+        );
+        photo.parent = Some(WidgetRef(2));
+        let nav = Widget::new("$nav", page, Rect::new(0, 0, 100, 20), Kind::Switch);
+        let mut ui = sample();
+        ui.widgets = vec![panel_a, slider, panel_b, photo, nav];
+        assert_eq!(
+            ui.draw_order(page),
+            [
+                WidgetRef(0),
+                WidgetRef(1),
+                WidgetRef(2),
+                WidgetRef(3),
+                WidgetRef(4)
+            ],
+            "later panel's page art covers an earlier panel's slider; root navigation is above both"
         );
     }
 
