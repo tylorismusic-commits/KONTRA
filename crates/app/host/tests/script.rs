@@ -4752,6 +4752,8 @@ fn a_script_loads_only_the_performance_view_it_has() {
         Engine::new(Arc::new(plan), store.client(), RATE).unhandled_actions()
     };
     assert_eq!(run("main"), vec![]);
+    assert_eq!(run("Main.nckp"), vec![]);
+    assert_eq!(run("MAIN.NCKP"), vec![]);
     assert_eq!(
         run("Other"),
         vec![(kontra_engine::Action::LoadPerformanceView, 1)]

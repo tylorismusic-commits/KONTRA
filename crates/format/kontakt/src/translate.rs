@@ -1043,6 +1043,24 @@ fn split_ascii_ci<'a>(source: &'a str, needle: &str) -> Vec<&'a str> {
     out
 }
 
+/// The `.nckp` file named by `load_performance_view`, accepting the name
+/// with or without its extension as Kontakt scripts use both.
+pub(crate) fn performance_view_file(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains(['"', '/', '\\']) {
+        return None;
+    }
+    let stem = if name.len() >= 5
+        && name.is_char_boundary(name.len() - 5)
+        && name[name.len() - 5..].eq_ignore_ascii_case(".nckp")
+    {
+        &name[..name.len() - 5]
+    } else {
+        name
+    };
+    (!stem.is_empty()).then(|| format!("{stem}.nckp"))
+}
+
 /// The library data files a script loads with a literal `load_array(%x, 2)`:
 /// `Resources/data/x.nka`, by lowercase array name without its sigil.
 fn data_files(
@@ -1069,6 +1087,7 @@ fn data_files(
     }
     // A Creator Tools performance view the script loads by a literal name:
     // `Resources/performance_view/<name>.nckp`, kept as `<name>.nckp`.
+    // Scripts name it either without the extension or with it (ELE).
     for call in split_ascii_ci(source, "load_performance_view(") {
         let Some(name) = call
             .split_once(')')
@@ -1076,11 +1095,10 @@ fn data_files(
         else {
             continue;
         };
-        let file = format!("{name}.nckp");
-        if name.is_empty()
-            || name.contains(['"', '/', '\\'])
-            || files.iter().any(|(s, _)| *s == file)
-        {
+        let Some(file) = performance_view_file(name) else {
+            continue;
+        };
+        if files.iter().any(|(s, _)| *s == file) {
             continue;
         }
         let found = resources
@@ -2527,6 +2545,42 @@ mod tests {
             super::split_ascii_ci("LOAD_ARRAY(%Tbl, 2)", "load_array("),
             vec!["%Tbl, 2)"]
         );
+    }
+
+    #[test]
+    fn performance_view_data_accepts_the_file_name_with_or_without_extension() {
+        let dir = std::env::temp_dir().join(format!(
+            "kontra-performance-view-file-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let instrument = dir.join("Instruments/Patch.nki");
+        std::fs::create_dir_all(instrument.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(dir.join("Resources/performance_view")).unwrap();
+        std::fs::write(&instrument, []).unwrap();
+        let body = br#"{"value":{"performanceView":{}}}"#;
+        std::fs::write(
+            dir.join("Resources/performance_view/ELE2_Prototype.nckp"),
+            body,
+        )
+        .unwrap();
+        let source = "on init\n load_performance_view(\"ELE2_Prototype.nckp\")\n load_performance_view(\"ELE2_Prototype\")\nend on";
+        let mut resources = None;
+        let files = super::data_files(source, &instrument, None, &mut resources);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            files,
+            vec![("ELE2_Prototype.nckp".to_owned(), body.to_vec())]
+        );
+        assert_eq!(
+            super::performance_view_file("  ELE2_Prototype.NCKP "),
+            Some("ELE2_Prototype.nckp".to_owned())
+        );
+        assert_eq!(
+            super::performance_view_file("ELE2_Prototype"),
+            Some("ELE2_Prototype.nckp".to_owned())
+        );
+        assert_eq!(super::performance_view_file("../Escape"), None);
     }
 
     #[test]
