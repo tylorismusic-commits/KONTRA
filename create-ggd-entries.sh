@@ -44,15 +44,49 @@ mkdir -p "$apps" "$config_dir" "$bin_dir"
 icon="audio-x-generic"
 icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/512x512/apps"
 mkdir -p "$icon_dir"
-icon_src="${GGD_ICON:-$HOME/Pictures/GGD Thumbnail.png}"
-if [ -f "$icon_src" ]; then
-  cp -f -- "$icon_src" "$icon_dir/ggd-kontra.png"
-  icon="$icon_dir/ggd-kontra.png"
-fi
+icon_src_dir="${GGD_ICON_DIR:-$HOME/Downloads/Icons}"
+
+# Renders an icon source (PNG/WebP) to a 512 px application icon, or falls
+# back to copying it when ffmpeg is unavailable. Prints the installed path.
+install_icon() {
+  local src=$1 dest=$2
+  [ -f "$src" ] || return 1
+  if command -v ffmpeg >/dev/null 2>&1 \
+    && ffmpeg -loglevel error -y -i "$src" \
+      -vf "scale=512:512:force_original_aspect_ratio=decrease" "$dest" >/dev/null 2>&1; then
+    printf '%s\n' "$dest"
+    return 0
+  fi
+  local ext="${src##*.}" alt
+  alt="${dest%.*}.$ext"
+  cp -f -- "$src" "$alt" || return 1
+  printf '%s\n' "$alt"
+}
+
+for icon_src in \
+  "${GGD_ICON:-}" \
+  "$icon_src_dir/Kontra Icon.webp" \
+  "$HOME/Pictures/GGD Thumbnail.png"; do
+  [ -n "$icon_src" ] && [ -f "$icon_src" ] || continue
+  if icon=$(install_icon "$icon_src" "$icon_dir/ggd-kontra.png"); then
+    break
+  fi
+done
+
+# The Kit Editor (Kit Maker) app has its own icon; the generic KONTRA icon is
+# the fallback for custom kit launchers.
+kit_maker_icon="$icon"
+for icon_src in \
+  "${GGD_KIT_MAKER_ICON:-}" \
+  "$icon_src_dir/Kontra Kit Editor Icon.webp"; do
+  [ -n "$icon_src" ] && [ -f "$icon_src" ] || continue
+  if kit_maker_icon=$(install_icon "$icon_src" "$icon_dir/ggd-kontra-kit-maker.png"); then
+    break
+  fi
+done
 
 # Per-kit launcher icons (drop new artwork in ~/Downloads/Icons, or point
 # GGD_ICON_DIR at another folder). The generic KONTRA entry keeps $icon.
-icon_src_dir="${GGD_ICON_DIR:-$HOME/Downloads/Icons}"
 kit_icon() {
   local slug=$1 file src dest
   case "$slug" in
@@ -200,7 +234,7 @@ Version=1.0
 Name=KONTRA Kit Maker
 Comment=Create your own standalone KONTRA kit launcher (no terminal needed)
 Exec=$kit_maker_bin
-Icon=$icon
+Icon=$kit_maker_icon
 Terminal=false
 Categories=AudioVideo;Audio;
 StartupNotify=true
