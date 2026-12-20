@@ -717,6 +717,59 @@ fn background_content_bbox(lib_dir: &Path) -> Option<(u32, u32, u32, u32)> {
     (min_x != u32::MAX).then_some((min_x, min_y, max_x, max_y))
 }
 
+/// Whether the first frame of a cymbal PNG has a narrow top stem/felt
+/// section before the cymbal edge widens. EZDrummer 2 cymbals drawn with a
+/// built-in felt/nut need to sit slightly higher on their background stand
+/// so that felt overlaps the stand's own wingnut; a china with a wide top row
+/// (no built-in top felt) must not move.
+fn has_top_stem(lib_dir: &Path, rel: &str, height: u32, frames: u32) -> bool {
+    let Some(bytes) = read_asset_bytes(lib_dir, rel) else {
+        return false;
+    };
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let Ok(mut reader) = decoder.read_info() else {
+        return false;
+    };
+    let (color, _) = reader.output_color_type();
+    let channels = color.samples();
+    let alpha_channel = matches!(color, png::ColorType::Rgba | png::ColorType::GrayscaleAlpha);
+    let frame_h = (height / frames.max(1)).max(1);
+    let mut y = 0u32;
+    let mut narrow_rows = 0u32;
+    loop {
+        let Ok(Some(row)) = reader.next_row() else {
+            break;
+        };
+        if y >= frame_h {
+            break;
+        }
+        let data = row.data();
+        let mut opaque = 0u32;
+        for pixel in data.chunks_exact(channels) {
+            let solid = if alpha_channel {
+                pixel.get(channels - 1).is_some_and(|&a| a > 16)
+            } else {
+                pixel.iter().any(|&v| v > 16)
+            };
+            if solid {
+                opaque = opaque.saturating_add(1);
+            }
+        }
+        if opaque == 0 {
+            y = y.saturating_add(1);
+            continue;
+        }
+        if opaque <= 20 {
+            narrow_rows = narrow_rows.saturating_add(1);
+        } else {
+            break;
+        }
+        y = y.saturating_add(1);
+    }
+    narrow_rows >= 4 && frame_h > 0
+}
+
 fn legacy_kind(name: &str) -> String {
     let n = name.to_ascii_lowercase();
     if n.starts_with("kick") {
@@ -785,8 +838,18 @@ fn parse_legacy_v2(
         };
         let frames = animation_frames(&kind, w, h).max(1);
         let frame_h = u64::from(h / frames).max(1);
+        // EZX2's cymbals with a built-in top felt/nut sit 15 px too low
+        // against the stand's wingnut in GraphicsV2/Background.png; lift
+        // those only, leaving a china (wide top row, no felt/nut) in place.
+        let lift = if matches!(kind.as_str(), "Cymbal" | "Hihat")
+            && has_top_stem(lib_dir, &rel, h, frames)
+        {
+            -15i64
+        } else {
+            0
+        };
         let cx = (x + origin_x) as f64 + f64::from(w) / 2.0 - f64::from(bg_w) / 2.0;
-        let cy = (y + origin_y) as f64 + frame_h as f64 / 2.0 - f64::from(bg_h) / 2.0;
+        let cy = (y + origin_y + lift) as f64 + frame_h as f64 / 2.0 - f64::from(bg_h) / 2.0;
         let drum = LayoutDrum {
             id: name.to_owned(),
             alt: 0,

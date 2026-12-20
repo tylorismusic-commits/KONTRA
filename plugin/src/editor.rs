@@ -770,6 +770,7 @@ impl Snapshot {
         let prev_mixers = std::mem::take(&mut shown.mixers);
         let prev_editors = std::mem::take(&mut shown.editors);
         let mut parked_faces = std::mem::take(&mut shown.parked_faces);
+        let mut open_kit_mixer = false;
         let parts = self.parts.iter().map(|p| {
             let mut old = old_by_slot.remove(&p.slot);
             let prev = prev_parts.get(&p.slot);
@@ -875,6 +876,11 @@ impl Snapshot {
             // The controls the player is moving show where the player put
             // them until the script has had them.
             let mut face = face;
+            let first_kit_face = old.is_none()
+                && face
+                    .as_ref()
+                    .is_some_and(|f| f.tree.source == kontra_ui_model::Source::Kit);
+            open_kit_mixer |= first_kit_face;
             if let Some(f) = face.as_mut() {
                 input::apply(&mut f.tree, &mine.held(p.slot, p.generation));
             }
@@ -921,7 +927,7 @@ impl Snapshot {
                 look,
                 sounds,
                 mixer,
-                mixer_expanded,
+                mixer_expanded: mixer_expanded || first_kit_face,
                 editor,
                 bank_program: p.bank_program,
                 bank_programs: p.bank_programs.as_ref().clone(),
@@ -931,6 +937,9 @@ impl Snapshot {
             }
         });
         app.parts = parts.collect();
+        if open_kit_mixer && app.single {
+            app.view.mixer_open = true;
+        }
         // What the picture workers decoded since the last frame.
         for face in app.parts.iter_mut().filter_map(|p| p.face.as_mut()) {
             face.pictures.poll();
@@ -2211,6 +2220,28 @@ impl morf::host::View for KontraView {
             if action == Action::LogFolder {
                 open_log_folder(&p);
                 continue;
+            }
+            if let Action::Control { part, widget, .. } = &action {
+                let mixer_button = app
+                    .parts
+                    .get(*part)
+                    .and_then(|p| p.face.as_ref())
+                    .and_then(|f| f.tree.widgets.get(*widget))
+                    .is_some_and(|w| matches!(w.binding, kontra_ui_model::Binding::Cc { cc: 43 }));
+                if mixer_button {
+                    app.view.mixer_open = true;
+                    if let Some(shown_part) = app.parts.get_mut(*part) {
+                        shown_part.mixer_expanded = true;
+                        if let Some(face) = shown_part.face.as_mut()
+                            && let Some(w) = face.tree.widgets.get_mut(*widget)
+                        {
+                            w.value = Some(kontra_ui_model::Value::Integer(0));
+                            w.initial_value = 0.0;
+                        }
+                    }
+                    p.shared.wake_editor();
+                    continue;
+                }
             }
             if let Some(event) = played(&action) {
                 if let Some(player) = lock(&p.shared.player).as_ref() {

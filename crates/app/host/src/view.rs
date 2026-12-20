@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kontra_engine::{
@@ -16,6 +16,9 @@ use kontra_ui_model as model;
 
 use crate::ui::lua::Page as _;
 use crate::ui::{Changes, Face, Library, Live, Looks, Waves};
+use kontra_format_toontrack::player::{
+    MAX_PATTERNS, PLAYER_CC_BASE, PLAYER_CC_NEXT, PLAYER_CC_PREV, PLAYER_CC_STOP,
+};
 
 const MAX_PATCHES: usize = 16;
 const ROOM: usize = 2;
@@ -168,6 +171,80 @@ impl TreePatch {
     }
 }
 
+/// One groove variation exposed by the Toontrack face MIDI player.
+#[derive(Clone, Debug)]
+pub struct PlayerVariation {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// One groove pattern exposed by the Toontrack face MIDI player.
+#[derive(Clone, Debug)]
+pub struct PlayerPattern {
+    pub name: String,
+    pub variations: Vec<PlayerVariation>,
+}
+
+/// Control-side state of the Toontrack EZX MIDI player shown on the kit face.
+#[derive(Clone, Debug, Default)]
+pub struct PlayerMidiState {
+    pub patterns: Vec<PlayerPattern>,
+    pub selected: Option<usize>,
+    pub variation: usize,
+    pub playing: bool,
+}
+
+impl PlayerMidiState {
+    /// Builds the lightweight UI state from parsed Toontrack grooves.
+    #[must_use]
+    pub fn from_patterns(patterns: &[kontra_format_toontrack::player::Pattern]) -> Option<Self> {
+        let patterns: Vec<PlayerPattern> = patterns
+            .iter()
+            .filter(|p| !p.variations.is_empty())
+            .take(MAX_PATTERNS)
+            .map(|p| PlayerPattern {
+                name: p.name.clone(),
+                variations: p
+                    .variations
+                    .iter()
+                    .map(|v| PlayerVariation {
+                        name: v.name.clone(),
+                        path: v.path.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        (!patterns.is_empty()).then_some(Self {
+            patterns,
+            selected: None,
+            variation: 0,
+            playing: false,
+        })
+    }
+
+    fn current_path(&self) -> Option<PathBuf> {
+        let pattern = self.patterns.get(self.selected?)?;
+        pattern
+            .variations
+            .get(self.variation)
+            .map(|v| v.path.clone())
+    }
+
+    fn label_text(&self) -> String {
+        let Some(pattern) = self.selected.and_then(|i| self.patterns.get(i)) else {
+            return "Select MIDI groove".to_owned();
+        };
+        let Some(variation) = pattern.variations.get(self.variation) else {
+            return pattern.name.clone();
+        };
+        if self.playing {
+            format!("▶ {} · {}.mid", pattern.name, variation.name)
+        } else {
+            format!("{} · {}.mid", pattern.name, variation.name)
+        }
+    }
+}
+
 /// The interface of a part's first script with one.
 pub struct View {
     pub slot: u8,
@@ -180,6 +257,8 @@ pub struct View {
     pub(crate) waves: Waves,
     last_notes_mask: u128,
     last_cc4: Option<u8>,
+    /// Toontrack face MIDI player state (selection, variation, drag path).
+    player: Option<PlayerMidiState>,
 }
 
 enum Shown {
@@ -497,7 +576,143 @@ impl View {
             waves: Waves::default(),
             last_notes_mask: 0,
             last_cc4: None,
+            player: None,
         }
+    }
+
+    /// Attaches the Toontrack MIDI player state to this direct kit view.
+    pub fn set_player(&mut self, state: PlayerMidiState) {
+        self.player = Some(state);
+        self.refresh_player_widgets();
+    }
+
+    /// The selected Toontrack groove variation's on-disk `.mid`, for drag-out.
+    #[must_use]
+    pub fn player_midi_path(&self) -> Option<PathBuf> {
+        self.player.as_ref()?.current_path()
+    }
+
+    /// Applies a reserved Toontrack player CC (pattern / variation / stop),
+    /// updating selection highlight and the now-playing label. Returns whether
+    /// the CC belongs to the player.
+    pub fn apply_player_cc(&mut self, cc: u8, value: u8) -> bool {
+        if !matches!(self.shown, Shown::Direct(_)) {
+            return false;
+        }
+        let Some(player) = self.player.as_mut() else {
+            return false;
+        };
+        let active = value >= 64;
+        let handled = if cc == PLAYER_CC_STOP {
+            if active {
+                player.playing = false;
+            }
+            true
+        } else if cc == PLAYER_CC_NEXT || cc == PLAYER_CC_PREV {
+            if active
+                && let Some(selected) = player.selected
+                && let Some(pattern) = player.patterns.get(selected)
+            {
+                let count = pattern.variations.len();
+                if count > 0 {
+                    player.variation = if cc == PLAYER_CC_NEXT {
+                        (player.variation + 1) % count
+                    } else {
+                        (player.variation + count - 1) % count
+                    };
+                    player.playing = true;
+                }
+            }
+            true
+        } else if cc >= PLAYER_CC_BASE {
+            let index = usize::from(cc - PLAYER_CC_BASE);
+            if index < player.patterns.len() {
+                if active {
+                    if player.selected == Some(index) && player.playing {
+                        player.playing = false;
+                    } else {
+                        player.selected = Some(index);
+                        player.variation = 0;
+                        player.playing = true;
+                    }
+                } else if player.selected == Some(index) && player.playing {
+                    player.playing = false;
+                }
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if handled {
+            self.refresh_player_widgets();
+        }
+        handled
+    }
+
+    fn refresh_player_widgets(&mut self) {
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        if !matches!(self.shown, Shown::Direct(_)) {
+            return;
+        }
+        let label = player.label_text();
+        let selected = player.selected;
+        let mut changed = Vec::new();
+        for (idx, w) in self.tree_mut().widgets.iter_mut().enumerate() {
+            let mut dirty = false;
+            if let Some(index) = w
+                .name
+                .strip_prefix("midi_play_")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                let on = selected == Some(index);
+                let target = model::Value::Integer(i32::from(on));
+                if w.value.as_ref() != Some(&target)
+                    || (w.initial_value - f64::from(u8::from(on))).abs() > 0.5
+                {
+                    w.value = Some(target);
+                    w.initial_value = f64::from(u8::from(on));
+                    dirty = true;
+                }
+            }
+            if w.name.starts_with("midi_ctl_") && w.name != "midi_ctl_mixer" {
+                let target = model::Value::Integer(0);
+                if w.value.as_ref() != Some(&target) {
+                    w.value = Some(target);
+                    w.initial_value = 0.0;
+                    dirty = true;
+                }
+            }
+            if w.name == "midi_now_playing" && w.text != label {
+                w.text.clone_from(&label);
+                dirty = true;
+            }
+            if dirty {
+                changed.push(idx);
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        let from = self.revision;
+        self.revision += 1;
+        let updates = changed
+            .into_iter()
+            .filter_map(|i| Some((i, self.tree().widgets.get(i)?.clone())))
+            .collect();
+        self.push_patch(TreePatch {
+            from_revision: from,
+            to_revision: self.revision,
+            page: None,
+            paint_order: None,
+            keys: None,
+            assets: Vec::new(),
+            styles: Vec::new(),
+            widgets: WidgetPatch::InPlace(updates),
+        });
     }
 
     /// Returns contiguous incremental patches from `revision` to `self.revision`,

@@ -1808,6 +1808,14 @@ impl Rack {
         area_idx: i32,
         name: Option<&str>,
     ) -> bool {
+        let player_midi = self
+            .part(part)
+            .and_then(|p| p.view.as_ref())
+            .and_then(crate::view::View::player_midi_path);
+        if let Some(path) = player_midi {
+            self.exported_midi.push_back(path);
+            return true;
+        }
         let Some(p) = self.part(part) else {
             return false;
         };
@@ -2201,13 +2209,23 @@ impl Rack {
         let ample_face = (instrument.scripts.is_empty()
             && source.as_deref().is_some_and(is_ample_source))
         .then(|| crate::ui::ample::interface(&instrument, overrides));
+        let toontrack = source
+            .as_deref()
+            .is_some_and(kontra_format_toontrack::format::is_preset);
         let mut loaded = crate::instrument::build(instrument, rate, store);
         schedule_memory_trim();
         if let Some(heads) = store.take_heads() {
             let lanes = std::thread::available_parallelism().map_or(4, |n| n.get() * 3);
-            let _ = std::thread::Builder::new()
-                .name("kontra-heads".into())
-                .spawn(move || heads.load(lanes));
+            if toontrack {
+                // EZX/SDX bank heads are small; pin them before the kit view
+                // appears so every piece plays on the first hit, not after a
+                // click per piece warms the deferred loader.
+                heads.load(lanes);
+            } else {
+                let _ = std::thread::Builder::new()
+                    .name("kontra-heads".into())
+                    .spawn(move || heads.load(lanes));
+            }
         }
         if let Some(progress) = store.progress() {
             progress.set_stage(kontra_protocol::LoadStage::Interface as u8);
@@ -2291,7 +2309,7 @@ impl Rack {
         engine.restore_group_levels(&levels);
         requests::init_tables(&mut engine, &self.store.client());
         let near = source.as_deref().or(path.as_deref());
-        let view = crate::view::View::of(&loaded.faces, &loaded.pages, &engine, near)
+        let mut view = crate::view::View::of(&loaded.faces, &loaded.pages, &engine, near)
             .map(|view| view.with_waves(waves))
             .or_else(|| {
                 let preset = near.filter(|p| kontra_format_toontrack::format::is_preset(p))?;
@@ -2312,6 +2330,20 @@ impl Rack {
                 Some(crate::view::View::direct(tree))
             })
             .or_else(|| ample_face.map(crate::view::View::direct));
+        let player = near
+            .filter(|preset| kontra_format_toontrack::format::is_preset(preset))
+            .and_then(|preset| {
+                let (dir, _) =
+                    kontra_format_toontrack::format::resolve_library_dirs(preset, &self.roots)?;
+                crate::view::PlayerMidiState::from_patterns(
+                    &kontra_format_toontrack::player::patterns_for_library(&dir),
+                )
+            });
+        if let Some(state) = player
+            && let Some(open) = view.as_mut()
+        {
+            open.set_player(state);
+        }
         let sounds = crate::sound::Sounds::new(self.rate, engine.group_sounds());
         let mixer = crate::mixer::Mixer::with_edits(engine.plan(), edits);
         let lua_runtimes = std::mem::take(&mut loaded.lua_runtimes);
@@ -2650,6 +2682,7 @@ impl Rack {
             view.applied_seq = view.applied_seq.max(ui_seq);
         } else if let Some((cc, cc_val)) = view.apply_cc_value(widget, value) {
             view.applied_seq = view.applied_seq.max(ui_seq);
+            let _ = view.apply_player_cc(cc, cc_val);
             p.modified = true;
             p.editor_state
                 .record_direct_control(widget_name, widget, value);

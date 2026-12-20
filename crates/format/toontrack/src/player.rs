@@ -16,6 +16,8 @@ pub const PLAYER_CC_STOP: u8 = 40;
 pub const PLAYER_CC_NEXT: u8 = 41;
 /// MIDI CC reserved for the previous variation.
 pub const PLAYER_CC_PREV: u8 = 42;
+/// MIDI CC reserved for the face's button that opens KONTRA's mixer dock.
+pub const PLAYER_CC_MIXER: u8 = 43;
 /// Most pattern buttons the kit face and script expose.
 pub const MAX_PATTERNS: usize = 20;
 
@@ -32,6 +34,8 @@ pub struct Note {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Variation {
     pub name: String,
+    /// On-disk `.mid` file for this variation (dragged out unchanged).
+    pub path: PathBuf,
     pub notes: Vec<Note>,
 }
 
@@ -127,7 +131,11 @@ fn read_pattern(folder: &Path) -> Option<Pattern> {
             .and_then(|s| s.to_str())
             .unwrap_or("MIDI")
             .to_owned();
-        variations.push(Variation { name, notes });
+        variations.push(Variation {
+            name,
+            path: file.clone(),
+            notes,
+        });
     }
     if variations.is_empty() {
         return None;
@@ -463,6 +471,7 @@ mod tests {
             folder: PathBuf::from("155-S032@VERSE"),
             variations: vec![Variation {
                 name: "Variation_01".into(),
+                path: PathBuf::from("155-S032@VERSE/Variation_01.mid"),
                 notes: vec![Note {
                     start: 0.0,
                     key: 36,

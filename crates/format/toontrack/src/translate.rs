@@ -43,6 +43,13 @@ use crate::stats::{StatLayer, StatTake, Stats};
 /// `c` routes to internal note `128 + c`, so `hatsCtrl` (`132`) is CC 4 `[ref]`.
 pub const HAT_CC: u8 = 4;
 
+/// Resident head per channel of each streamed bank take. `.obw` is a disk
+/// streaming format; pinning whole samples made first hits wait for gigabytes
+/// of background reads and left the kit silent until pieces were clicked.
+const PRELOAD_BYTES: u32 = 32_768;
+/// Stream page grain matching Kontakt's 6144-byte disk reads.
+const GRAIN_BYTES: u32 = 6144;
+
 /// Voices the instrument may sound at once.
 pub const VOICES: u16 = 512;
 
@@ -1374,6 +1381,10 @@ impl<'a> Builder<'a, '_> {
             bus,
             voice_group,
             off_by: off_by.to_vec(),
+            stream: Some(ir::Stream {
+                bytes_per_channel: PRELOAD_BYTES,
+                grain: GRAIN_BYTES,
+            }),
             inserts,
             relays: {
                 let raw_pad = name.split(' ').next().unwrap_or(name);

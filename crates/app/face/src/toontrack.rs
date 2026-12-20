@@ -21,8 +21,8 @@ use kontra_format_toontrack::layout::{
     read_asset_prefix,
 };
 use kontra_format_toontrack::player::{
-    MAX_PATTERNS, PLAYER_CC_BASE, PLAYER_CC_NEXT, PLAYER_CC_PREV, PLAYER_CC_STOP, Pattern,
-    patterns_for_library,
+    MAX_PATTERNS, PLAYER_CC_BASE, PLAYER_CC_MIXER, PLAYER_CC_NEXT, PLAYER_CC_PREV, PLAYER_CC_STOP,
+    Pattern, patterns_for_library,
 };
 use kontra_ui_model as ui;
 
@@ -153,6 +153,7 @@ fn add_midi_player(tree: &mut ui::Interface, patterns: &[Pattern]) {
         ("Prev", PLAYER_CC_PREV),
         ("Next", PLAYER_CC_NEXT),
         ("Stop", PLAYER_CC_STOP),
+        ("Mixer", PLAYER_CC_MIXER),
     ];
     let control_w = 38.0;
     let controls_w =
@@ -200,6 +201,8 @@ fn add_midi_player(tree: &mut ui::Interface, patterns: &[Pattern]) {
         b.colors.background = Some(ui::Rgba::rgb(0x25_2B_35));
         b.colors.on = Some(ui::Rgba::rgb(0xEE_F1_F6));
         b.z = 9000;
+        b.initial_value = 0.0;
+        b.value = Some(ui::Value::Integer(0));
         tree.widgets.push(b);
     }
     let ctrl_x = page_size.width - margin - controls_w;
@@ -217,12 +220,48 @@ fn add_midi_player(tree: &mut ui::Interface, patterns: &[Pattern]) {
         );
         b.text = (*label).to_owned();
         b.binding = ui::Binding::Cc { cc: *cc };
-        b.tooltip = format!("MIDI groove player: {label}");
+        b.tooltip = match *label {
+            "Mixer" => "Open KONTRA's mixer for this Toontrack kit".to_owned(),
+            other => format!("MIDI groove player: {other}"),
+        };
         b.colors.background = Some(ui::Rgba::rgb(0x25_2B_35));
         b.colors.on = Some(ui::Rgba::rgb(0xEE_F1_F6));
         b.z = 9000;
+        b.initial_value = 0.0;
+        b.value = Some(ui::Value::Integer(0));
         tree.widgets.push(b);
     }
+
+    // Now-playing / drag-out label in the free tail of the last pattern row.
+    let last_count = if rows > 1 {
+        patterns.len().saturating_sub((rows - 1) * cols)
+    } else {
+        patterns.len()
+    };
+    let label_x = area_x + last_count as f64 * (btn_w + gap);
+    let label_y = if rows > 1 {
+        base_y + 4.0 + (rows - 1) as f64 * (row_h + gap)
+    } else {
+        base_y + 4.0
+    };
+    let label_width = (page_size.width - margin - label_x).max(80.0);
+    let mut now = ui::Widget::new(
+        "midi_now_playing",
+        page,
+        ui::Rect {
+            x: label_x,
+            y: label_y,
+            width: label_width,
+            height: row_h,
+        },
+        ui::Kind::Label,
+    );
+    now.text = "Select MIDI groove".to_owned();
+    now.active_index = Some(0);
+    now.tooltip = "Selected MIDI file — drag it out to your DAW or desktop".to_owned();
+    now.colors.on = Some(ui::Rgba::rgb(0xEE_F1_F6));
+    now.z = 9001;
+    tree.widgets.push(now);
 }
 
 /// Builds the kit view from parsed configs, a picture size lookup and an
@@ -521,6 +560,37 @@ pub fn build_with_extras(
             )
         };
         bld.ui.widgets.push(drum_w);
+
+        // White hit flash artwork (EZX2 `<Position>-hilite.png`), shown briefly
+        // on notes from clicks, hardware MIDI and the internal groove player.
+        if let (Some(path), Some(key)) = (&loaded.hit_flash_path, loaded.primary_key) {
+            let asset = bld.image_asset(path, 1, Some((loaded.frame_w, loaded.frame_h)));
+            let mut flash = ui::Widget::new(
+                format!("hitflash_{}", rp.widget_suffix),
+                page,
+                ui::Rect {
+                    x: drum_x,
+                    y: drum_y,
+                    width: dw,
+                    height: dh,
+                },
+                ui::Kind::Image,
+            );
+            flash.z = bg_z + 3;
+            flash.hidden = true;
+            flash.intercepts_mouse = false;
+            flash.source_id = Some(i32::from(key));
+            flash.images.push(ui::ImageUse {
+                asset,
+                role: ui::Role::Background,
+                frame: Some(0),
+                part: 0,
+                inset: [0.0, 0.0],
+                strip_mode: ui::StripMode::Fixed(0),
+                hit_shape: ui::HitShape::Rect,
+            });
+            bld.ui.widgets.push(flash);
+        }
 
         // Kick pedal / animation overlay (animated strip when multi-frame).
         if let Some((anim_path, aw, ah, frames)) = &loaded.pedal_overlay {
@@ -939,6 +1009,18 @@ pub fn animate_kit(
     }
     let mut changed = Vec::new();
     for (idx, w) in iface.widgets.iter_mut().enumerate() {
+        if w.name.starts_with("hitflash_") {
+            let hit = w
+                .source_id
+                .and_then(|id| u8::try_from(id).ok())
+                .is_some_and(|key| active_notes.contains(&key));
+            let hide = !hit;
+            if w.hidden != hide {
+                w.hidden = hide;
+                changed.push(idx);
+            }
+            continue;
+        }
         let is_strip = w
             .images
             .iter()
@@ -1098,6 +1180,8 @@ struct LoadedDrumView<'a> {
     drum_title: String,
     main_path: String,
     main_frames: u32,
+    /// EZX2 white hit-highlight PNG (`<Position>-hilite.png`), if present.
+    hit_flash_path: Option<String>,
     frame_w: u32,
     frame_h: u32,
     stand: Option<(String, u32, u32)>,
@@ -1301,6 +1385,9 @@ fn load_drum_view<'a>(
         return None;
     };
     let main_path = prefix_lib_path(lib_key, &main_rel)?;
+    let hit_flash_path = gfx
+        .resolve(&format!("{}-hilite", lp.name), lp.angle, Some(&lp.kind))
+        .and_then(|p| prefix_lib_path(lib_key, p));
 
     let (img_w, img_h) = png_size(&main_path)?;
     let main_frames = if is_anim {
@@ -1488,6 +1575,7 @@ fn load_drum_view<'a>(
         drum_title,
         main_path,
         main_frames,
+        hit_flash_path,
         frame_w,
         frame_h,
         stand,

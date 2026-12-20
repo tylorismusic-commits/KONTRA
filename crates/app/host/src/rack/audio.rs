@@ -1492,7 +1492,10 @@ impl RackAudio {
             stats.events_refused += s.events_refused;
             stats.missing_frames += s.missing_frames;
             if let Some(mask) = self.meters.active_notes.get_mut(n) {
-                *mask = p.held.active_mask();
+                // Host-held keys plus recent engine note-ons (script/MIDI-player
+                // hits) so direct kit faces flash on every played piece.
+                let recent = p.engine.recent_hit_mask((self.rate / 6.0).max(0.0) as u64);
+                *mask = p.held.active_mask() | recent;
             }
             if let Some(cc4) = self.meters.cc4.get_mut(n) {
                 *cc4 = p.engine.controller(4).unwrap_or(0);

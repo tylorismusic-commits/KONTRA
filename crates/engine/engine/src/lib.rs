@@ -1182,6 +1182,24 @@ impl Engine {
     pub fn ended(&self) -> &[HostNote] {
         &self.ended
     }
+    /// Keys of notes that started within the last `max_frames` engine frames,
+    /// including notes played by scripts (such as an internal MIDI player).
+    /// Drives short visual hit flashes on direct kit faces.
+    #[must_use]
+    pub fn recent_hit_mask(&self, max_frames: u64) -> u128 {
+        let now = self.now.0;
+        let mut mask = 0u128;
+        for (_, note) in self.notes.live() {
+            if !note.started || note.ignored || note.key >= 128 {
+                continue;
+            }
+            if note.at.0 <= now && now.saturating_sub(note.at.0) <= max_frames {
+                mask |= 1u128 << note.key;
+            }
+        }
+        mask
+    }
+
     /// Voices sounding, fading ones included.
     #[must_use]
     pub fn active_voices(&self) -> usize {
