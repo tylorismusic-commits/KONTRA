@@ -1,5 +1,9 @@
 # moose-vst3
 
+Synced from Matari-Audio/moose at `643f55fa5883d208e7f231b86f2001baa3e84fb2`
+(including the IUnitInfo program pitch-name support previously patched by
+KONTRA).
+
 VST3 format wrapper for the moose audio plugin framework.
 
 ## Overview
