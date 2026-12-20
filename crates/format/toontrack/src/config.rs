@@ -309,13 +309,18 @@ pub struct LibraryName {
     pub id: String,
 }
 
-/// Reads `Name`: its first entry is `"title" ID`.
+/// Reads `Name`: its first entry is `"title" ID` in SDX/SD3 libraries, or
+/// just `"title"` in older EZX2 libraries (where the title stands in for ID).
 #[must_use]
 pub fn library_name(nodes: &[Node]) -> Option<LibraryName> {
     let first = nodes.first()?;
+    let title = first.key();
+    if title.is_empty() {
+        return None;
+    }
     Some(LibraryName {
-        title: first.key().to_owned(),
-        id: first.arg(0)?.to_owned(),
+        title: title.to_owned(),
+        id: first.arg(0).unwrap_or(title).to_owned(),
     })
 }
 
@@ -333,7 +338,14 @@ pub struct Mic {
     pub ambient: bool,
 }
 
-const MIC_COSMETIC: &[&str] = &["always", "bleedcontrol", "bouncename", "route", "track"];
+const MIC_COSMETIC: &[&str] = &[
+    "always",
+    "bleedcontrol",
+    "bouncename",
+    "route",
+    "stereo",
+    "track",
+];
 
 /// Reads `micconf`.
 #[must_use]
@@ -849,6 +861,8 @@ pub fn instrument_groups(nodes: &[Node], unknown: &mut Unknowns) -> Vec<InstGrou
     for n in nodes {
         if matches!(n.key(), "name" | "subname") && n.block.is_some() {
             groups.push(inst_group(n, unknown));
+        } else if matches!(n.key(), "Id" | "Product") {
+            // EZX2 library metadata beside the groups.
         } else {
             // Anything else at the top level (e.g. a grading block) is reported, never dropped.
             unknown.add("instrumentgroups", n);
@@ -1766,6 +1780,14 @@ mod tests {
 
     use super::*;
     use crate::text::parse;
+
+    #[test]
+    fn ezx2_library_name_without_an_id_uses_the_title() {
+        let nodes = parse("\"Pop Punk EZX\"\n# \"Description\" EZX-Doc.pdf\n1.0.0\n").unwrap();
+        let name = library_name(&nodes).unwrap();
+        assert_eq!(name.title, "Pop Punk EZX");
+        assert_eq!(name.id, "Pop Punk EZX");
+    }
 
     #[test]
     fn instrument_groups_report_unknown_top_level_blocks() {

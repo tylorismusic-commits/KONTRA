@@ -191,6 +191,93 @@ fn write_synthetic_library(
     }
 }
 
+/// Builds a flat `ttfs` with an EZX2-style 0x30-byte header extension: the
+/// root table starts at 0x40 instead of 0x14.
+fn build_extended_ttfs(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let table: usize = files.iter().map(|(n, _)| 8 + n.len() + 1).sum();
+    let mut offset = 0x40 + 4 + table;
+    let mut out = vec![0u8; 0x40];
+    out[..4].copy_from_slice(b"ttfs");
+    out[6..8].copy_from_slice(&0x30u16.to_le_bytes());
+    out.extend(u32::try_from(files.len()).unwrap().to_le_bytes());
+    for (name, body) in files {
+        out.extend(u32::try_from(offset).unwrap().to_le_bytes());
+        out.extend(u32::try_from(body.len()).unwrap().to_le_bytes());
+        out.extend(name.as_bytes());
+        out.push(0);
+        offset += body.len();
+    }
+    for (_, body) in files {
+        out.extend(*body);
+    }
+    out
+}
+
+#[test]
+fn ezx2_configs_archive_title_only_name_and_synthesized_kits_load_end_to_end() {
+    let root = std::env::temp_dir().join(format!("kontra-ezx2-parity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let lib_dir = root.join("EZX2_PopPunk");
+    std::fs::create_dir_all(lib_dir.join("Sounds")).unwrap();
+    std::fs::write(
+        lib_dir.join("Name"),
+        "\"Pop Punk EZX\"\n# \"Description\" EZX-Doc.pdf\n1.0.0\nminreq EZ 2.1.8\n",
+    )
+    .unwrap();
+
+    let micconf = "Kick {\npan 0.5\nvolume 1\n}\n";
+    let uberconf = "sticks {\n\"Drumsticks\" DS\n}\n\
+         kicktools {\n\"Felt\" FK\n}\n\
+         padconfigs {\n\"EZX Pop Punk\" padconf\n}\n\
+         positions {\n\
+           Kick 01 {\n\
+             close Kick\n\
+             K1 KD01 \"K1\"\n\
+             pads {\n\
+               kickR HIT \"Hit\"\n\
+             }\n\
+           }\n\
+         }\n";
+    let padconf = "pad kickR {\nusemic Kick\n}\nalias kickR 36\n";
+    let instrumentgroups = "Product \"EZX Pop Punk\"\nId \"EZX2_PopPunk\"\n\
+         name \"Kick\" {\nprio 4\nmainkey 36\nnote 36\n}\n";
+    let compound =
+        "\"Basic\" {\nversion 4\ndrums {\nsticks \"Drumsticks\"\n\"Kick\" \"K1\"\n}\n}\n";
+    let configs = build_extended_ttfs(&[
+        ("uberconf", uberconf.as_bytes()),
+        ("micconf", micconf.as_bytes()),
+        ("padconf", padconf.as_bytes()),
+        ("instrumentgroups", instrumentgroups.as_bytes()),
+        ("compoundpresetconf", compound.as_bytes()),
+    ]);
+    std::fs::write(lib_dir.join("Configs"), configs).unwrap();
+
+    let hit_name = "KD01_01_DS_HIT";
+    let bank = build_bank(&["Kick"], hit_name, &pcm_wave(128));
+    std::fs::write(lib_dir.join("Sounds/soundb1.obw"), bank).unwrap();
+    let stats_text = format!(
+        "\"Kick\" \"_intensity\" \"_pack0\" \"_loop\"\n\
+         \"{hit_name}_A\"\n\
+         1 0.8 128 0 0 0 0 -1\n"
+    );
+    std::fs::write(lib_dir.join("Sounds/soundstats"), stats_text).unwrap();
+
+    let lib = kontra_format_toontrack::library::Library::open(&lib_dir).unwrap();
+    assert_eq!(lib.name.title, "Pop Punk EZX");
+    assert_eq!(lib.name.id, "Pop Punk EZX");
+
+    assert_eq!(
+        format::synthesized_library_kits(&lib_dir),
+        vec![(lib_dir.join("Configs/Basic"), "Basic".to_owned())]
+    );
+    let inst = format::load(&lib_dir.join("Configs/Basic"), std::slice::from_ref(&root)).unwrap();
+    assert_eq!(inst.name, "Basic");
+    assert_eq!(inst.samples.len(), 1);
+    assert!(inst.samples[0].file.ends_with("Sounds/soundb1.obw"));
+    assert_eq!(inst.samples[0].frames, 128);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 struct CollectSink(Vec<ScanEntry>);
 impl ScanSink for CollectSink {
     fn entry(&mut self, entry: ScanEntry) {

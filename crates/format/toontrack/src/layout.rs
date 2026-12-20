@@ -140,6 +140,9 @@ pub struct KitLayout {
     pub positions: Vec<LayoutPosition>,
     pub ezx_id: Option<String>,
     pub color_correction: [i32; 4],
+    /// Parsed from EZDrummer 2's flat `GraphicsV2/KitLayout` rather than the
+    /// SD3-style `Position { … }` grammar. Its pictures live in `GraphicsV2`.
+    pub legacy_v2: bool,
     pub unknown: Unknowns,
 }
 
@@ -375,6 +378,19 @@ impl GraphicsIndex {
         None
     }
 
+    /// Scans the `GraphicsV2` folder specifically (for EZDrummer 2 layouts).
+    #[must_use]
+    pub fn scan_v2(lib_dir: &Path) -> Option<Self> {
+        let candidate = lib_dir.join("GraphicsV2");
+        if candidate.is_dir() {
+            return Some(Self::scan_dir("GraphicsV2", &candidate));
+        }
+        if candidate.is_file() {
+            return Self::scan_ttfs("GraphicsV2", &candidate);
+        }
+        None
+    }
+
     fn scan_dir(prefix: &str, root: &Path) -> Self {
         let mut index = Self {
             prefix: prefix.to_owned(),
@@ -596,25 +612,180 @@ fn cached_ttfs_index(archive: &Path) -> Option<Arc<TtfsEntryMap>> {
     Some(entries)
 }
 
+/// Bytes of `<lib_dir>/<folder>/KitLayout` (loose directory file or packed
+/// inside a `ttfs` graphics archive).
+fn layout_bytes(lib_dir: &Path, folder: &str) -> Option<Vec<u8>> {
+    let loose = lib_dir.join(folder).join("KitLayout");
+    if loose.is_file()
+        && let Ok(bytes) = std::fs::read(loose)
+    {
+        return Some(bytes);
+    }
+    read_ttfs_slice(&lib_dir.join(folder), "KitLayout", None)
+}
+
 /// Reads and parses `<lib_dir>/{GraphicsV3,GraphicsV2,Graphics}/KitLayout`
 /// (loose directory file or packed inside a `ttfs` graphics archive).
+///
+/// EZDrummer 2 libraries ship a flat `GraphicsV2/KitLayout` paired with flat
+/// `GraphicsV2/*.png` artwork; when present in that older grammar it is
+/// preferred over the SD3-style `GraphicsV3/KitLayout` (whose SD3 piece names
+/// have no pictures in those libraries).
 #[must_use]
 pub fn read_layout(lib_dir: &Path) -> Option<KitLayout> {
-    for folder in GRAPHICS_FOLDERS {
-        let loose = lib_dir.join(folder).join("KitLayout");
-        if loose.is_file()
-            && let Ok(bytes) = std::fs::read(loose)
-            && let Ok(layout) = parse_bytes(&bytes)
+    if let Some(bytes) = layout_bytes(lib_dir, "GraphicsV2")
+        && looks_legacy_v2(&bytes)
+    {
+        let mut v3_kinds = HashMap::new();
+        if let Some(v3) = layout_bytes(lib_dir, "GraphicsV3")
+            && let Ok(layout) = parse_bytes(&v3)
         {
+            for p in layout.positions {
+                v3_kinds.insert(p.name.to_ascii_lowercase(), p.kind);
+            }
+        }
+        if let Some(layout) = parse_legacy_v2(&bytes, lib_dir, &v3_kinds) {
             return Some(layout);
         }
-        if let Some(bytes) = read_ttfs_slice(&lib_dir.join(folder), "KitLayout", None)
+    }
+    for folder in GRAPHICS_FOLDERS {
+        if let Some(bytes) = layout_bytes(lib_dir, folder)
             && let Ok(layout) = parse_bytes(&bytes)
         {
             return Some(layout);
         }
     }
     None
+}
+
+fn legacy_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n")
+}
+
+/// Whether `bytes` start with EZDrummer 2's quoted-position layout line.
+fn looks_legacy_v2(bytes: &[u8]) -> bool {
+    legacy_text(bytes).lines().any(|line| {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            return false;
+        }
+        line.starts_with('"')
+    })
+}
+
+fn read_png_size(lib_dir: &Path, rel: &str) -> Option<(u32, u32)> {
+    let b = read_asset_prefix(lib_dir, rel, 24)?;
+    if b.get(..8) != Some(b"\x89PNG\r\n\x1a\n".as_slice())
+        || b.get(12..16) != Some(b"IHDR".as_slice())
+    {
+        return None;
+    }
+    let w = u32::from_be_bytes([*b.get(16)?, *b.get(17)?, *b.get(18)?, *b.get(19)?]);
+    let h = u32::from_be_bytes([*b.get(20)?, *b.get(21)?, *b.get(22)?, *b.get(23)?]);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn legacy_kind(name: &str) -> String {
+    let n = name.to_ascii_lowercase();
+    if n.starts_with("kick") {
+        "Kick".to_owned()
+    } else if n.starts_with("hat") {
+        "Hihat".to_owned()
+    } else if ["crash", "ride", "china", "splash", "bell"]
+        .iter()
+        .any(|p| n.starts_with(p))
+    {
+        "Cymbal".to_owned()
+    } else {
+        "Tom".to_owned()
+    }
+}
+
+/// Converts EZDrummer 2's flat layout lines into the `KitLayout` model.
+///
+/// Each position line is `"Name" x y z hit_x hit_y [AnimOnTop] [SelectionOnTop]`
+/// in `GraphicsV2/Background.png` pixels, where `x y` is the sprite's top-left
+/// and `hit_x hit_y` is its click point within one frame. The layout model
+/// stores positions relative to the background centre, so the sprite frame's
+/// own size (from `GraphicsV2/<Name>.png`) is added here.
+fn parse_legacy_v2(
+    bytes: &[u8],
+    lib_dir: &Path,
+    v3_kinds: &HashMap<String, String>,
+) -> Option<KitLayout> {
+    let (bg_w, bg_h) = read_png_size(lib_dir, "GraphicsV2/Background.png").unwrap_or((1100, 800));
+    let mut layout = KitLayout {
+        legacy_v2: true,
+        ..KitLayout::default()
+    };
+    for line in legacy_text(bytes).lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if !line.starts_with('"') {
+            continue;
+        }
+        let Some(end) = line.get(1..)?.find('"') else {
+            continue;
+        };
+        let name = &line[1..1 + end];
+        let rest = line.get(2 + end..).unwrap_or("").trim();
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        if tokens.len() < 5 {
+            continue;
+        }
+        let nums: Option<Vec<i64>> = tokens
+            .iter()
+            .take(5)
+            .map(|t| t.parse::<i64>().ok())
+            .collect();
+        let Some(nums) = nums else { continue };
+        let (x, y, z) = (nums[0], nums[1], nums[2]);
+        let kind = v3_kinds
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| legacy_kind(name));
+        let rel = format!("GraphicsV2/{name}.png");
+        let Some((w, h)) = read_png_size(lib_dir, &rel) else {
+            continue;
+        };
+        let frames = animation_frames(&kind, w, h).max(1);
+        let frame_h = u64::from(h / frames).max(1);
+        let cx = (x as f64) + f64::from(w) / 2.0 - f64::from(bg_w) / 2.0;
+        let cy = (y as f64) + frame_h as f64 / 2.0 - f64::from(bg_h) / 2.0;
+        let drum = LayoutDrum {
+            id: name.to_owned(),
+            alt: 0,
+            background: None,
+            stand: None,
+            animations: vec![name.to_owned()],
+            state_animation: None,
+            background_z: None,
+            stand_z: None,
+            stand_coords: None,
+            animation_coords: [0, 0],
+            state_anim_coords: [0, 0],
+            prop_butt_coords: [0, 0],
+            animation_speed: [0, 0],
+            edge_detection: EdgeDetection::default(),
+            crop_small_image: None,
+            arts: Vec::new(),
+        };
+        layout.positions.push(LayoutPosition {
+            name: name.to_owned(),
+            index: i32::try_from(layout.positions.len()).unwrap_or(0),
+            kind,
+            coords: [cx.round() as i32, cy.round() as i32],
+            stand_coords: [0, 0],
+            angle: 2,
+            background_z: i32::try_from(z).unwrap_or(0),
+            stand_z: -1,
+            pos_color_correction: [0, 0, 0],
+            stand_color_correction: [0, 0, 0],
+            brightness: [0, 0],
+            opacity: 100,
+            drums: vec![drum],
+        });
+    }
+    (!layout.positions.is_empty()).then_some(layout)
 }
 
 /// Reads bytes of a library-relative graphics asset (`"GraphicsV3/..."`, etc.),
@@ -698,6 +869,49 @@ pub fn animation_frames(kind: &str, width: u32, height: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ezx2_flat_graphics_v2_layout_pairs_with_graphics_v2_assets() {
+        fn png_header(width: u32, height: u32) -> Vec<u8> {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            b.extend(width.to_be_bytes());
+            b.extend(height.to_be_bytes());
+            b
+        }
+        let dir = std::env::temp_dir().join(format!("kontra-tt-layout-v2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("GraphicsV2")).unwrap();
+        std::fs::create_dir_all(dir.join("GraphicsV3")).unwrap();
+        std::fs::write(dir.join("GraphicsV2/Background.png"), png_header(1100, 800)).unwrap();
+        // 8x80 kicks split into 10 frames of 8x8.
+        std::fs::write(dir.join("GraphicsV2/Kick.png"), png_header(8, 80)).unwrap();
+        std::fs::write(
+            dir.join("GraphicsV2/KitLayout"),
+            "# EZX2\n\n\"Kick\" 10 20 30 4 5 AnimOnTop\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("GraphicsV3/KitLayout"),
+            "Position \"Kick\" 0 {\nType Kick\nCoords -27 -78\nDrum Kick6 0 {\nBackground \"BlackKick\"\n}\n}\n",
+        )
+        .unwrap();
+        let layout = read_layout(&dir).unwrap();
+        assert!(layout.legacy_v2);
+        assert_eq!(layout.positions.len(), 1);
+        let pos = &layout.positions[0];
+        assert_eq!(pos.name, "Kick");
+        assert_eq!(pos.kind, "Kick");
+        assert_eq!(pos.coords, [-536, -376]);
+        assert_eq!(pos.background_z, 30);
+        assert_eq!(pos.drums[0].animations, ["Kick"]);
+        let gfx = GraphicsIndex::scan_v2(&dir).unwrap();
+        assert_eq!(gfx.background(), Some("GraphicsV2/Background.png"));
+        assert_eq!(
+            gfx.resolve("Kick", 2, Some("Kick")),
+            Some("GraphicsV2/Kick.png")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_kit_layout_defaults_and_sorted_crop() {

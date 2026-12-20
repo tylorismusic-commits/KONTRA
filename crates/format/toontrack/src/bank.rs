@@ -284,11 +284,14 @@ pub fn head(file: &impl ReadAt, offset: u64, size: u64) -> io::Result<Head> {
     if riff.get(..4) != Some(b"RIFF") {
         return Err(invalid("take is not a RIFF"));
     }
-    let total = (u64::from(le32(&riff, 4)) + 8).min(size);
+    let declared = (u64::from(le32(&riff, 4)) + 8).min(size);
     let form = riff.get(8..12).unwrap_or_default();
     let mut pos = 12;
     let mut fmt = None;
-    while pos + 8 <= total {
+    // EZX2 occasionally writes a RIFF size a few bytes shorter than its `data`
+    // chunk, while the take size still covers the whole chunk; scan the whole
+    // take and let the data chunk's own end bound what is read.
+    while pos + 8 <= size {
         let mut chunk = [0; 8];
         file.read_exact_at(offset + pos, &mut chunk)?;
         let len = u64::from(le32(&chunk, 4));
@@ -298,31 +301,35 @@ pub fn head(file: &impl ReadAt, offset: u64, size: u64) -> io::Result<Head> {
                 let n = usize::try_from(len.min(20)).unwrap_or(0);
                 file.read_exact_at(offset + pos + 8, f.get_mut(..n).unwrap_or_default())?;
                 fmt = Some(f);
-                if form == b"ttpw" {
-                    break;
-                }
             }
             Some(b"data") => {
                 let f = fmt.ok_or_else(|| invalid("take data before its format"))?;
+                let end = pos + 8 + len;
+                let riff = declared.max(end).min(size);
+                if form == b"ttpw" {
+                    return ttpw_head(&f, riff);
+                }
                 let block = u64::from(u16::from_le_bytes([f[12], f[13]])).max(1);
-                return wave_head(&f, len / block, total);
+                return wave_head(&f, len / block, riff);
             }
             _ => {}
         }
         pos += 8 + len + (len & 1);
     }
     match (form, fmt) {
-        (b"ttpw", Some(f)) => {
-            let channels = u8::try_from(u16::from_le_bytes([f[2], f[3]])).unwrap_or(0);
-            Ok(Head {
-                channels,
-                rate: le32(&f, 4),
-                frames: u64::from(le32(&f, 12)),
-                riff: total,
-            })
-        }
+        (b"ttpw", Some(f)) => ttpw_head(&f, declared),
         _ => Err(invalid("take without a usable format")),
     }
+}
+
+fn ttpw_head(f: &[u8; 20], riff: u64) -> io::Result<Head> {
+    let channels = u8::try_from(u16::from_le_bytes([f[2], f[3]])).unwrap_or(0);
+    Ok(Head {
+        channels,
+        rate: le32(f, 4),
+        frames: u64::from(le32(f, 12)),
+        riff,
+    })
 }
 
 fn wave_head(f: &[u8; 20], frames: u64, riff: u64) -> io::Result<Head> {
@@ -594,6 +601,16 @@ mod tests {
         let size = u64::from(size);
         assert!(parse_index(&oidx, 0, size - 1).is_err());
         assert_eq!(parse_index(&oidx, 0, size).unwrap().hits.len(), 1);
+    }
+
+    #[test]
+    fn a_short_riff_size_still_reads_the_whole_data_chunk() {
+        let mut riff = fixture::ttpw(2, 20, 7);
+        let full = riff.len() as u64;
+        let declared = u32::from_le_bytes(riff[4..8].try_into().unwrap());
+        riff[4..8].copy_from_slice(&(declared - 8).to_le_bytes());
+        let h = head(&riff, 0, full).unwrap();
+        assert_eq!(h.riff, full);
     }
 
     #[test]

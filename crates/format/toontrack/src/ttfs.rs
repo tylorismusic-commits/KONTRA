@@ -3,8 +3,10 @@
 //!
 //! Layout measured on `SL-Perc`, `SL-SD3_Electronic` and `SL-Dummy`: the
 //! 4-byte tag `ttfs`, 12 reserved bytes, then a directory table: `u32`
-//! count, then per member `u32 offset, u32 size, name\0`. A member of size
-//! 0 is a directory: its offset is that of a nested table of the same form
+//! count, then per member `u32 offset, u32 size, name\0`. Newer EZX2
+//! archives add a 16-bit header-extension length at byte 6; the root table
+//! sits after that extension (`16 + extension` bytes). A member of size 0 is
+//! a directory: its offset is that of a nested table of the same form
 //! (`StackPack`: root `Sounds` at `0x23`, holding `soundb0.obw` and
 //! `soundstats`). `Configs` archives hold one flat table of the text files
 //! an SD2 library keeps loose (`uberconf`, `micconf`, `padconf`, …).
@@ -13,8 +15,8 @@ use std::io;
 
 use kontra_format::io::ReadAt;
 
-/// Where the root table's count sits.
-const ROOT_TABLE: u64 = 16;
+/// Where the fixed header ends and the optional extra header starts.
+const HEADER: u64 = 16;
 
 /// Nesting deeper than this is a corrupt (or cyclic) archive.
 const MAX_DEPTH: usize = 16;
@@ -42,9 +44,13 @@ pub fn index(r: &impl ReadAt, len: u64) -> io::Result<Vec<Member>> {
     if &tag != b"ttfs" {
         return Err(invalid("not a ttfs archive"));
     }
+    let mut header = [0u8; 8];
+    r.read_exact_at(0, &mut header)
+        .map_err(|_| invalid("ttfs header cut short"))?;
+    let root = HEADER + u64::from(u16::from_le_bytes([header[6], header[7]]));
     let mut out = Vec::new();
     let mut open = Vec::new();
-    table(r, len, ROOT_TABLE, "", &mut open, &mut out)?;
+    table(r, len, root, "", &mut open, &mut out)?;
     Ok(out)
 }
 
@@ -189,6 +195,36 @@ mod tests {
         0x59, 0, 0, b's', b'o', b'u', b'n', b'd', b's', b't', b'a', b't', b's', 0, 0, 0,
     ];
     const STACKPACK_LEN: u64 = 11_319_020;
+
+    #[test]
+    fn an_extended_header_places_the_root_table_after_it() {
+        let members: [(&str, &[u8]); 1] = [("uberconf", b"products {\n}\n")];
+        let mut bytes = b"ttfs".to_vec();
+        bytes.extend([0, 0, 0x30, 0]);
+        bytes.resize(64, 0);
+        let table: usize = members.iter().map(|(n, _)| 8 + n.len() + 1).sum();
+        let mut offset = 64 + 4 + table;
+        bytes.extend(1u32.to_le_bytes());
+        for (name, body) in &members {
+            bytes.extend(u32::try_from(offset).unwrap().to_le_bytes());
+            bytes.extend(u32::try_from(body.len()).unwrap().to_le_bytes());
+            bytes.extend(name.as_bytes());
+            bytes.push(0);
+            offset += body.len();
+        }
+        for (_, body) in &members {
+            bytes.extend(*body);
+        }
+        let got = index(&bytes.as_slice(), bytes.len() as u64).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].path, "uberconf");
+        assert_eq!(
+            bytes
+                .get(got[0].offset as usize..(got[0].offset + got[0].size) as usize)
+                .unwrap(),
+            b"products {\n}\n"
+        );
+    }
 
     #[test]
     fn a_directory_member_holds_a_nested_table() {

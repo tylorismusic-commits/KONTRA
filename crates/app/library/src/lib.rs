@@ -784,8 +784,12 @@ fn read_ttfs_member<'a>(bytes: &'a [u8], want: &str) -> Option<&'a [u8]> {
     if bytes.get(..4) != Some(b"ttfs") {
         return None;
     }
-    let count = u32::from_le_bytes(bytes.get(16..20)?.try_into().ok()?) as usize;
-    let mut pos = 20usize;
+    // Newer EZX2 archives store a 16-bit extra header length at byte 6.
+    let extra = u16::from_le_bytes(bytes.get(6..8)?.try_into().ok()?) as usize;
+    let table = 16usize.checked_add(extra)?;
+    let count =
+        u32::from_le_bytes(bytes.get(table..table.checked_add(4)?)?.try_into().ok()?) as usize;
+    let mut pos = table.checked_add(4)?;
     for _ in 0..count.min(4096) {
         let offset =
             u32::from_le_bytes(bytes.get(pos..pos.checked_add(4)?)?.try_into().ok()?) as usize;

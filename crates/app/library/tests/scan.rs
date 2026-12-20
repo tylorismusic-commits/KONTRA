@@ -1159,3 +1159,54 @@ fn combined_presets_ignores_png_artwork_and_loads_sd3p_as_regular_preset() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn scans_ezx2_configs_with_extended_ttfs_header_and_title_only_name() {
+    let dir = tree(
+        "ezx2",
+        &[
+            (
+                "Toontrack/EZX2_PopPunk/Name",
+                "\"Pop Punk EZX\"\n# \"Description\" EZX-Doc.pdf\n1.0.0\nminreq EZ 2.1.8\n",
+            ),
+            ("Toontrack/EZX2_PopPunk/Sounds/soundb1.obw", "RIFF"),
+            ("Toontrack/EZX2_PopPunk/GraphicsV3/KitLayout", ""),
+        ],
+    );
+    let comp = b"\"Basic\" {\nversion 4\n}\n\"Original Mix\" {\nversion 4\n}\n";
+    let members: [(&str, &[u8]); 1] = [("compoundpresetconf", comp)];
+    let mut configs = b"ttfs".to_vec();
+    configs.extend([0, 0, 0x30, 0]);
+    configs.resize(64, 0);
+    let table: usize = members.iter().map(|(n, _)| 8 + n.len() + 1).sum();
+    let mut offset = 64 + 4 + table;
+    configs.extend(1u32.to_le_bytes());
+    for (name, body) in &members {
+        configs.extend(u32::try_from(offset).unwrap().to_le_bytes());
+        configs.extend(u32::try_from(body.len()).unwrap().to_le_bytes());
+        configs.extend(name.as_bytes());
+        configs.push(0);
+        offset += body.len();
+    }
+    for (_, body) in &members {
+        configs.extend(*body);
+    }
+    std::fs::write(dir.join("Toontrack/EZX2_PopPunk/Configs"), configs).unwrap();
+    let catalog = run(&[root(&dir)], &mut Cache::default());
+    let lib = catalog
+        .libraries
+        .iter()
+        .find(|l| l.dir == dir.join("Toontrack/EZX2_PopPunk"))
+        .expect("EZX2 library");
+    assert_eq!(lib.name, "Pop Punk EZX");
+    assert_eq!(lib.vendor, "Toontrack");
+    assert_eq!(lib.format, Format::Toontrack);
+    assert_eq!(
+        lib.presets,
+        vec![
+            dir.join("Toontrack/EZX2_PopPunk/Configs/Basic"),
+            dir.join("Toontrack/EZX2_PopPunk/Configs/Original Mix"),
+        ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

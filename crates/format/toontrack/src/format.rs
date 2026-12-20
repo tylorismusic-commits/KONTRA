@@ -601,7 +601,11 @@ fn open_cached_meta(dir: &Path) -> Result<Arc<CachedMeta>, FormatError> {
     let conf = LibraryConf::read(&lib)
         .map_err(|e| FormatError::malformed(dir, "toontrack library config", e))?;
     let layout = layout::read_layout(dir);
-    let graphics = layout::GraphicsIndex::scan(dir);
+    let graphics = if layout.as_ref().is_some_and(|l| l.legacy_v2) {
+        layout::GraphicsIndex::scan_v2(dir)
+    } else {
+        layout::GraphicsIndex::scan(dir)
+    };
     let cached = Arc::new(CachedMeta {
         stamp,
         title,
@@ -623,6 +627,9 @@ fn open_cached_meta(dir: &Path) -> Result<Arc<CachedMeta>, FormatError> {
 pub fn cached_graphics(dir: &Path) -> Option<layout::GraphicsIndex> {
     if let Ok(meta) = open_cached_meta(dir) {
         return meta.graphics.clone();
+    }
+    if layout::read_layout(dir).is_some_and(|l| l.legacy_v2) {
+        return layout::GraphicsIndex::scan_v2(dir);
     }
     layout::GraphicsIndex::scan(dir)
 }
