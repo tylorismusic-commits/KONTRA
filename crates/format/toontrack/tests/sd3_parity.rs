@@ -229,6 +229,15 @@ fn ezx2_configs_archive_title_only_name_and_synthesized_kits_load_end_to_end() {
     let uberconf = "sticks {\n\"Drumsticks\" DS\n}\n\
          kicktools {\n\"Felt\" FK\n}\n\
          padconfigs {\n\"EZX Pop Punk\" padconf\n}\n\
+         drumsets {\n\
+           \"None\" {\n\
+           }\n\
+           \"Default Kit\" {\n\
+             drums {\n\
+               Kick K1\n\
+             }\n\
+           }\n\
+         }\n\
          positions {\n\
            Kick 01 {\n\
              close Kick\n\
@@ -275,6 +284,18 @@ fn ezx2_configs_archive_title_only_name_and_synthesized_kits_load_end_to_end() {
     assert_eq!(inst.samples.len(), 1);
     assert!(inst.samples[0].file.ends_with("Sounds/soundb1.obw"));
     assert_eq!(inst.samples[0].frames, 128);
+    // A legacy library/title alias (the old synthesized fallback path) must open
+    // the default playable kit, never uberconf's empty "None" placeholder.
+    let alias = lib_dir.join("Configs/Pop Punk EZX");
+    let view = format::inspect_kit(&alias, std::slice::from_ref(&root), &BTreeMap::new()).unwrap();
+    assert_eq!(
+        view.kit.positions.len(),
+        1,
+        "alias resolves to playable Basic kit"
+    );
+    let alias_inst = format::load(&alias, std::slice::from_ref(&root)).unwrap();
+    assert_eq!(alias_inst.name, "Basic");
+    assert_eq!(alias_inst.samples.len(), 1);
     std::fs::remove_dir_all(&root).unwrap();
 }
 

@@ -260,34 +260,6 @@ fn read_library_config_preset(
         )
     })?;
     let lib = Library::open(dir).map_err(|e| io_error(dir, e))?;
-    if let Some(comp_bytes) = lib.file("compoundpresetconf")
-        && let Ok(comp_nodes) = text::parse_bytes(comp_bytes)
-    {
-        let entries = config::compound_presets(&comp_nodes, unknown);
-        if !entries.is_empty() {
-            if let Some(want) = member {
-                if let Some(chosen) = entries
-                    .into_iter()
-                    .find(|e| e.name.eq_ignore_ascii_case(want))
-                {
-                    let mut p = chosen.preset;
-                    if p.soundlib.is_empty() {
-                        p.soundlib.clone_from(&lib.name.id);
-                    }
-                    return Ok((p, chosen.name, dir.to_path_buf()));
-                }
-            } else if let Some(chosen) = entries.into_iter().next() {
-                let mut p = chosen.preset;
-                if p.soundlib.is_empty() {
-                    p.soundlib.clone_from(&lib.name.id);
-                }
-                return Ok((p, chosen.name, dir.to_path_buf()));
-            }
-        }
-    }
-
-    let conf = LibraryConf::read(&lib)
-        .map_err(|e| FormatError::malformed(dir, "toontrack library config", e))?;
     let default_title = if lib.name.title.is_empty() {
         lib.name.id.clone()
     } else {
@@ -299,7 +271,55 @@ fn read_library_config_preset(
             || w.eq_ignore_ascii_case(&default_title)
             || w.eq_ignore_ascii_case(&lib.name.id)
     };
+    if let Some(comp_bytes) = lib.file("compoundpresetconf")
+        && let Ok(comp_nodes) = text::parse_bytes(comp_bytes)
+    {
+        let mut entries = config::compound_presets(&comp_nodes, unknown);
+        if !entries.is_empty() {
+            // Match the named kit; a legacy library/title alias ("Pop Punk EZX",
+            // "Default", …) resolves to the first playable factory kit instead of
+            // falling through to uberconf's empty "None" placeholder kit.
+            let index = match member {
+                Some(want) => entries
+                    .iter()
+                    .position(|e| e.name.eq_ignore_ascii_case(want))
+                    .or_else(|| {
+                        is_default_alias(want).then(|| {
+                            entries
+                                .iter()
+                                .position(|e| !e.preset.kit.drums.is_empty())
+                                .unwrap_or(0)
+                        })
+                    }),
+                None => Some(
+                    entries
+                        .iter()
+                        .position(|e| !e.preset.kit.drums.is_empty())
+                        .unwrap_or(0),
+                ),
+            };
+            if let Some(index) = index {
+                let chosen = entries.swap_remove(index);
+                let mut p = chosen.preset;
+                if p.soundlib.is_empty() {
+                    p.soundlib.clone_from(&lib.name.id);
+                }
+                return Ok((p, chosen.name, dir.to_path_buf()));
+            }
+        }
+    }
 
+    let conf = LibraryConf::read(&lib)
+        .map_err(|e| FormatError::malformed(dir, "toontrack library config", e))?;
+    let playable = |k: &&config::KitDef| !k.drums.is_empty();
+    let default_kit = || {
+        conf.uber
+            .kits
+            .iter()
+            .find(playable)
+            .or_else(|| conf.uber.kits.first())
+            .cloned()
+    };
     let kit_def = if let Some(want) = member {
         if let Some(k) = conf
             .uber
@@ -309,7 +329,7 @@ fn read_library_config_preset(
         {
             Some(k.clone())
         } else if is_default_alias(want) {
-            conf.uber.kits.first().cloned()
+            default_kit()
         } else {
             return Err(FormatError::not_found(
                 request_path,
@@ -317,7 +337,7 @@ fn read_library_config_preset(
             ));
         }
     } else {
-        conf.uber.kits.first().cloned()
+        default_kit()
     };
 
     let (kit, display_name) = match kit_def {

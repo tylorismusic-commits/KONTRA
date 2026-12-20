@@ -14,7 +14,9 @@ const KEEP: Duration = Duration::from_secs(10);
 const PEER_POLL: Duration = Duration::from_millis(20);
 const MAX_PEER_POLLS: usize = 1_500;
 const FOLDER: &str = "kontra-v3";
-const INDEX_VERSION: u32 = 1;
+// Bumped when scan semantics change (v2: EZX2 Configs compound kits); older
+// cached indexes are rescanned instead of reusing stale synthesized preset paths.
+const INDEX_VERSION: u32 = 2;
 
 fn nki(path: &Path) -> bool {
     path.extension()
@@ -770,7 +772,17 @@ impl Browser {
             .libraries
             .iter()
             .enumerate()
-            .find_map(|(library, l)| Some((library, l.presets.iter().position(|p| p == path)?)))
+            .find_map(|(library, l)| {
+                if let Some(preset) = l.presets.iter().position(|p| p == path) {
+                    return Some((library, preset));
+                }
+                // Older EZX2 indexes/recent entries pointed at the synthesized
+                // fallback `<lib>/Configs/<title>` path. Map it to the library's
+                // first factory kit now that the compound kits are listed.
+                (l.format == kontra_library::Format::Toontrack
+                    && path.parent() == Some(l.dir.join("Configs").as_path()))
+                .then_some((library, 0))
+            })
     }
 
     #[must_use]

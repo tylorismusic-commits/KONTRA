@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Catalog, Library, Root};
 
-const VERSION: u32 = 1;
+// Keep in sync with the browser's INDEX_VERSION so stale scans are refreshed.
+const VERSION: u32 = 2;
 const CHUNK: u64 = 64 * 1024;
 const FNV: u64 = 0xcbf2_9ce4_8422_2325;
 
