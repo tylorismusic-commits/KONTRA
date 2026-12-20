@@ -2222,22 +2222,33 @@ impl morf::host::View for KontraView {
                 continue;
             }
             if let Action::Control { part, widget, .. } = &action {
-                let mixer_button = app
+                let reserved = app
                     .parts
                     .get(*part)
                     .and_then(|p| p.face.as_ref())
                     .and_then(|f| f.tree.widgets.get(*widget))
-                    .is_some_and(|w| matches!(w.binding, kontra_ui_model::Binding::Cc { cc: 43 }));
-                if mixer_button {
-                    app.view.mixer_open = true;
-                    if let Some(shown_part) = app.parts.get_mut(*part) {
-                        shown_part.mixer_expanded = true;
-                        if let Some(face) = shown_part.face.as_mut()
-                            && let Some(w) = face.tree.widgets.get_mut(*widget)
-                        {
-                            w.value = Some(kontra_ui_model::Value::Integer(0));
-                            w.initial_value = 0.0;
+                    .and_then(|w| match w.binding {
+                        kontra_ui_model::Binding::Cc { cc: 43 } => Some(43),
+                        kontra_ui_model::Binding::Cc { cc: 44 } => Some(44),
+                        _ => None,
+                    });
+                if let Some(cc) = reserved {
+                    match cc {
+                        43 => {
+                            app.view.mixer_open = true;
+                            if let Some(shown_part) = app.parts.get_mut(*part) {
+                                shown_part.mixer_expanded = true;
+                            }
                         }
+                        44 => app.view.swap_tray_hidden = !app.view.swap_tray_hidden,
+                        _ => {}
+                    }
+                    if let Some(shown_part) = app.parts.get_mut(*part)
+                        && let Some(face) = shown_part.face.as_mut()
+                        && let Some(w) = face.tree.widgets.get_mut(*widget)
+                    {
+                        w.value = Some(kontra_ui_model::Value::Integer(0));
+                        w.initial_value = 0.0;
                     }
                     p.shared.wake_editor();
                     continue;

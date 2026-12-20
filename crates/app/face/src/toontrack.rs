@@ -21,8 +21,8 @@ use kontra_format_toontrack::layout::{
     read_asset_prefix,
 };
 use kontra_format_toontrack::player::{
-    MAX_PATTERNS, PLAYER_CC_BASE, PLAYER_CC_MIXER, PLAYER_CC_NEXT, PLAYER_CC_PREV, PLAYER_CC_STOP,
-    Pattern, patterns_for_library,
+    MAX_PATTERNS, PLAYER_CC_BASE, PLAYER_CC_MIXER, PLAYER_CC_NEXT, PLAYER_CC_PIECES,
+    PLAYER_CC_PREV, PLAYER_CC_STOP, Pattern, patterns_for_library,
 };
 use kontra_ui_model as ui;
 
@@ -246,8 +246,9 @@ fn add_midi_player(tree: &mut ui::Interface, patterns: &[Pattern]) {
         ("Next", PLAYER_CC_NEXT),
         ("Stop", PLAYER_CC_STOP),
         ("Mixer", PLAYER_CC_MIXER),
+        ("Pieces", PLAYER_CC_PIECES),
     ];
-    let control_w = 42.0;
+    let control_w = 38.0;
     let controls_w =
         control_labels.len() as f64 * control_w + (control_labels.len() - 1) as f64 * gap;
     let ctrl_x = page_size.width - inner - controls_w;
@@ -267,6 +268,7 @@ fn add_midi_player(tree: &mut ui::Interface, patterns: &[Pattern]) {
         b.binding = ui::Binding::Cc { cc: *cc };
         b.tooltip = match *label {
             "Mixer" => "Open KONTRA's mixer for this Toontrack kit".to_owned(),
+            "Pieces" => "Show/hide the drum selector row".to_owned(),
             other => format!("MIDI groove player: {other}"),
         };
         b.style = Some(button_style);

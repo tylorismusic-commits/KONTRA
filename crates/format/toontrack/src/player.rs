@@ -18,6 +18,8 @@ pub const PLAYER_CC_NEXT: u8 = 41;
 pub const PLAYER_CC_PREV: u8 = 42;
 /// MIDI CC reserved for the face's button that opens KONTRA's mixer dock.
 pub const PLAYER_CC_MIXER: u8 = 43;
+/// MIDI CC reserved for toggling the drum selector row under kit faces.
+pub const PLAYER_CC_PIECES: u8 = 44;
 /// Most pattern buttons the kit face and script expose.
 pub const MAX_PATTERNS: usize = 20;
 
