@@ -396,6 +396,26 @@ pub fn apply_snapshot(
             }
             resident.insert((z.group, z.member), Arc::clone(&z.region.sample));
         }
+        // A snapshot may select another kit's groups: samples resident in
+        // the previous snapshot can only be reused for groups whose zones
+        // were all resident, and purged groups must not keep sounding zones.
+        let group_loaded = |group: &ir::Group, group_id: u32| {
+            !group.zones.is_empty()
+                && group.zones.iter().enumerate().all(|(member, _)| {
+                    u16::try_from(member)
+                        .ok()
+                        .is_some_and(|m| resident.contains_key(&(group_id, m)))
+                })
+        };
+        let mut dormant = Vec::new();
+        for (index, group) in instrument.groups.iter().enumerate() {
+            let group_id = u32::try_from(index).unwrap_or(u32::MAX);
+            let ready = !group.purged && group_loaded(group, group_id);
+            if !ready && !group.zones.is_empty() {
+                dormant.push(dormant_of(instrument, group, group_id));
+            }
+        }
+        plan.dormant = dormant.into();
         let shared: Arc<[Arc<ir::Sample>]> = instrument
             .samples
             .iter()
@@ -418,6 +438,7 @@ pub fn apply_snapshot(
         );
         for (index, group) in instrument.groups.iter().enumerate() {
             let group_id = u32::try_from(index).unwrap_or(u32::MAX);
+            let ready = !group.purged && group_loaded(group, group_id);
             let osc_info = oscillator_of(group, diagnostics);
             let granular_info = granular_of(group);
             group_oscs.push(osc_info.map(|(osc, _)| osc));
@@ -449,8 +470,9 @@ pub fn apply_snapshot(
                         None,
                         Some(name),
                     ));
-                    if let Some(sentinel) =
-                        resident.get(&(group_id, member)).or(osc_sentinel.as_ref())
+                    if ready
+                        && let Some(sentinel) =
+                            resident.get(&(group_id, member)).or(osc_sentinel.as_ref())
                     {
                         let mut out =
                             osc_zone((group, group_id, &rules), z, sentinel, tune_semitones);
@@ -473,8 +495,9 @@ pub fn apply_snapshot(
                         None,
                         Some(name),
                     ));
-                    if let Some(sentinel) =
-                        resident.get(&(group_id, member)).or(osc_sentinel.as_ref())
+                    if ready
+                        && let Some(sentinel) =
+                            resident.get(&(group_id, member)).or(osc_sentinel.as_ref())
                     {
                         let mut out = osc_zone((group, group_id, &rules), z, sentinel, 0.0);
                         out.root = z.root;
@@ -496,6 +519,9 @@ pub fn apply_snapshot(
                     u32::try_from(sample_idx).ok(),
                     None,
                 ));
+                if !ready {
+                    continue;
+                }
                 let Some(sample) = resident.get(&(group_id, member)) else {
                     continue;
                 };
@@ -645,6 +671,73 @@ pub fn wake(
     open: &Open<'_>,
 ) -> Option<(Plan, Vec<ir::Diagnostic>, usize)> {
     let d = plan.dormant.iter().find(|d| d.group == group)?;
+    let mut out = plan.clone();
+    let group_rules = wake_rules(plan, d);
+    let (diagnostics, count) = wake_group_into(&mut out, d, &group_rules, store, open);
+    out.dormant = Arc::new(
+        plan.dormant
+            .iter()
+            .filter(|d| d.group != group)
+            .cloned()
+            .collect(),
+    );
+    Some((out, diagnostics, count))
+}
+
+/// Wakes every dormant group its plan now plays, loading all its samples in
+/// one pass over the plan instead of cloning the plan per group (a snapshot
+/// that switches between ELE's kits wakes over a hundred groups at once).
+pub fn wake_unpurged(
+    plan: &Plan,
+    store: &mut Store,
+    open: &Open<'_>,
+) -> Option<(Plan, Vec<ir::Diagnostic>, usize)> {
+    let active: Vec<u32> = plan
+        .dormant
+        .iter()
+        .filter(|d| plan.groups.get(d.group as usize).is_some_and(|g| !g.purged))
+        .map(|d| d.group)
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+    let mut out = plan.clone();
+    let (mut diagnostics, mut count) = (Vec::new(), 0usize);
+    let mut woke = Vec::with_capacity(active.len());
+    for group in active {
+        let Some(d) = plan.dormant.iter().find(|d| d.group == group) else {
+            continue;
+        };
+        let group_rules = wake_rules(plan, d);
+        let (diags, loaded) = wake_group_into(&mut out, d, &group_rules, store, open);
+        diagnostics.extend(diags);
+        count += loaded;
+        woke.push(group);
+    }
+    out.dormant = Arc::new(
+        plan.dormant
+            .iter()
+            .filter(|d| !woke.contains(&d.group))
+            .cloned()
+            .collect(),
+    );
+    Some((out, diagnostics, count))
+}
+
+fn wake_rules(plan: &Plan, d: &Dormant) -> ZoneRules {
+    let mut source = d.source.clone();
+    source.purged = false;
+    rules(&source, &plan.switches)
+}
+
+fn wake_group_into(
+    out: &mut Plan,
+    d: &Dormant,
+    group_rules: &ZoneRules,
+    store: &mut Store,
+    open: &Open<'_>,
+) -> (Vec<ir::Diagnostic>, usize) {
+    let group = d.group;
     let mut source = d.source.clone();
     source.purged = false;
     let instrument = ir::Instrument {
@@ -653,17 +746,18 @@ pub fn wake(
         ..ir::Instrument::DEFAULT
     };
     let [source] = instrument.groups.as_slice() else {
-        return None;
+        return (Vec::new(), 0);
     };
-    let (mut diagnostics, rules, mut out) =
-        (Vec::new(), rules(source, &plan.switches), plan.clone());
+    let mut diagnostics = Vec::new();
     let count = if let Some((osc, tune_semitones)) = oscillator_of(source, &mut diagnostics) {
-        let sentinel = load_osc_sentinel(store)?;
+        let Some(sentinel) = load_osc_sentinel(store) else {
+            return (diagnostics, 0);
+        };
         if let Some(g) = out.groups.get_mut(group as usize) {
             g.oscillator = Some(osc);
         }
         for (member, z) in source.zones.iter().enumerate() {
-            let mut built = osc_zone((source, group, &rules), z, &sentinel, tune_semitones);
+            let mut built = osc_zone((source, group, group_rules), z, &sentinel, tune_semitones);
             built.member = u16::try_from(member).unwrap_or(u16::MAX);
             out.zones.push(built);
         }
@@ -671,12 +765,14 @@ pub fn wake(
     } else {
         let granular_info = granular_of(source);
         if let Some((None, spec)) = granular_info {
-            let sentinel = load_osc_sentinel(store)?;
+            let Some(sentinel) = load_osc_sentinel(store) else {
+                return (diagnostics, 0);
+            };
             if let Some(g) = out.groups.get_mut(group as usize) {
                 g.granular = Some(spec);
             }
             for (member, z) in source.zones.iter().enumerate() {
-                let mut built = osc_zone((source, group, &rules), z, &sentinel, 0.0);
+                let mut built = osc_zone((source, group, group_rules), z, &sentinel, 0.0);
                 built.root = z.root;
                 built.sample_rate = 48_000;
                 built.member = u16::try_from(member).unwrap_or(u16::MAX);
@@ -697,21 +793,14 @@ pub fn wake(
                 if granular_info.is_some() && z_eff.end == 0 {
                     z_eff.end = from.frames;
                 }
-                let mut built = zone((source, group, &rules), &z_eff, from, sample, &client);
+                let mut built = zone((source, group, group_rules), &z_eff, from, sample, &client);
                 built.member = u16::try_from(member).unwrap_or(u16::MAX);
                 out.zones.push(built);
             }
             loaded.iter().flatten().count()
         }
     };
-    out.dormant = Arc::new(
-        plan.dormant
-            .iter()
-            .filter(|d| d.group != group)
-            .cloned()
-            .collect(),
-    );
-    Some((out, diagnostics, count))
+    (diagnostics, count)
 }
 
 /// The plan with every user zone whose sample changed built as a playing zone.

@@ -101,6 +101,7 @@ impl Rack {
         };
         let (send, started_rx) = mpsc::channel();
         let (path, rate, client) = (path.to_owned(), self.rate, self.store.client());
+        let mut store = self.store.loader();
         let (faces, near) = (p.faces.clone(), p.source.clone());
         let generation = p.script.generation();
         let cached_base = near
@@ -108,8 +109,28 @@ impl Rack {
             .and_then(|base| self.snapshot_base_for(part, base));
         // The snapshot's racks are the effects: no slots a script loaded.
         std::thread::spawn(move || {
-            let (plan, diagnostics, opened_base) =
+            let (plan, mut diagnostics, opened_base) =
                 rebuilt(&plan, &path, near.as_slice(), cached_base, rate, &client);
+            // Wake the groups this snapshot selects (ELE's kits purge and
+            // awake whole group sets) here, off the editor/tick thread.
+            let plan =
+                match kontra_prepare::wake_unpurged(&plan, &mut store, &|s| kontra_stream::open(s))
+                {
+                    Some((grown, diags, loaded)) => {
+                        diagnostics.extend(diags);
+                        if loaded > 0
+                            && let Some(heads) = store.take_heads()
+                        {
+                            let lanes =
+                                std::thread::available_parallelism().map_or(4, |c| c.get() * 3);
+                            let _ = std::thread::Builder::new()
+                                .name("kontra-snap-wake".into())
+                                .spawn(move || heads.load(lanes));
+                        }
+                        grown
+                    }
+                    None => plan,
+                };
             let face = (faces.as_slice(), near.as_deref().or(Some(path.as_path())));
             // None waits when the part moved on (another load or recall).
             let mut started = started(plan, &Default::default(), saved, (client, rate), face);
@@ -135,50 +156,9 @@ impl Rack {
                 Err(mpsc::TryRecvError::Disconnected) => {}
             }
         }
-        for (mut started, n) in made {
+        for (started, n) in made {
             let live = self.parts.get(n.part).and_then(Option::as_ref);
             if live.is_some_and(|p| p.script.generation() == n.generation) {
-                let to_wake: Vec<u32> = started
-                    .engine
-                    .plan()
-                    .dormant
-                    .iter()
-                    .filter(|d| {
-                        started
-                            .engine
-                            .plan()
-                            .groups
-                            .get(d.group as usize)
-                            .is_some_and(|g| !g.purged)
-                    })
-                    .map(|d| d.group)
-                    .collect();
-                if !to_wake.is_empty() {
-                    let mut grown = (**started.engine.plan()).clone();
-                    let mut woke_any = false;
-                    for group in to_wake {
-                        if let Some((next, diags, _)) =
-                            kontra_prepare::wake(&grown, group, &mut self.store, &|s| {
-                                kontra_stream::open(s)
-                            })
-                        {
-                            grown = next;
-                            started.diagnostics.extend(diags);
-                            woke_any = true;
-                        }
-                    }
-                    if woke_any {
-                        if let Some(heads) = self.store.take_heads() {
-                            let lanes =
-                                std::thread::available_parallelism().map_or(4, |c| c.get() * 3);
-                            let _ = std::thread::Builder::new()
-                                .name("kontra-snap-wake".into())
-                                .spawn(move || heads.load(lanes));
-                        }
-                        let mut arc = Arc::new(grown);
-                        started.engine.swap_plan(&mut arc, &[]);
-                    }
-                }
                 self.restarted(n.part, started, n.loaded);
             }
         }

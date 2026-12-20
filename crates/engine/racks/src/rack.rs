@@ -1442,6 +1442,11 @@ impl Rack {
                 continue;
             };
             if matches!(e.kind, ir::EffectKind::Sends(_)) {
+                if seen {
+                    // Each tap sees the signal at its own slot position; more
+                    // than one trailing Sends cannot share one deferred pass.
+                    return false;
+                }
                 seen = true;
             } else if seen {
                 return false;
@@ -2164,7 +2169,9 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(t_inline, t_deferred);
 
-        let reordered = Rack::new(&[Some(sends), Some(gain)], RATE, &[]);
+        let reordered = Rack::new(&[Some(sends.clone()), Some(gain)], RATE, &[]);
         assert!(!reordered.can_defer_sends());
+        let stacked = Rack::new(&[Some(sends.clone()), Some(sends)], RATE, &[]);
+        assert!(!stacked.can_defer_sends());
     }
 }
