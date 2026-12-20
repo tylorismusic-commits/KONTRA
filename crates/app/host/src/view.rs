@@ -463,6 +463,9 @@ impl View {
         let now = lua_own_page(engine, at);
         let page = now.as_deref().or(pages.get(slot)?.as_ref())?;
         let mut tree = crate::ui::lua::tree(page, meta);
+        if tree.widgets.is_empty() {
+            return None;
+        }
         let mut text = Text::EMPTY;
         for (n, w) in (0u32..).zip(0..tree.widgets.len()) {
             let Some(look) = engine.widget(at, n) else {

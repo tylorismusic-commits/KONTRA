@@ -24,6 +24,7 @@ pub mod kit;
 pub mod laws;
 pub mod layout;
 pub mod library;
+pub mod player;
 pub mod sqlite;
 pub mod stats;
 pub mod text;

@@ -924,6 +924,21 @@ pub fn load_with_options(
     let mut inst = translate::translate(&kit, sound_ref, &mut head, &mut notes);
     inst.name = display_name;
     inst.source_path = Some(path.to_path_buf());
+    if let Some(source) = crate::player::player_script(&crate::player::patterns_for_library(&dir)) {
+        let slot = inst.scripts.len();
+        inst.scripts.push(ir::Script {
+            name: "MIDI Player".into(),
+            slot,
+            dialect: ir::Dialect::Lua,
+            source,
+            saved: Vec::new(),
+            data: Vec::new(),
+            links: Vec::new(),
+            container: None,
+            player: false,
+            midi_channel: None,
+        });
+    }
     inst.library_path = Some(dir);
     inst.diagnostics = notes.finish();
     Ok(inst)

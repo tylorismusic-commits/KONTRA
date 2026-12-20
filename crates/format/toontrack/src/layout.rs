@@ -685,6 +685,38 @@ fn read_png_size(lib_dir: &Path, rel: &str) -> Option<(u32, u32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
+/// Bounding box `(x0, y0, x1, y1)` of the non-black pixels of the EZDrummer 2
+/// `GraphicsV2/Background.png`. That picture is a content image padded with
+/// black inside a larger canvas, while the flat layout coordinates are
+/// relative to the content image's top-left corner.
+fn background_content_bbox(lib_dir: &Path) -> Option<(u32, u32, u32, u32)> {
+    let bytes = read_asset_bytes(lib_dir, "GraphicsV2/Background.png")?;
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let (color, _) = reader.output_color_type();
+    let channels = color.samples();
+    let (mut min_x, mut min_y) = (u32::MAX, u32::MAX);
+    let (mut max_x, mut max_y) = (0, 0);
+    let mut y = 0u32;
+    loop {
+        let Ok(Some(row)) = reader.next_row() else {
+            break;
+        };
+        for (x, pixel) in row.data().chunks_exact(channels).enumerate() {
+            if pixel.iter().any(|&v| v > 0) {
+                let x = u32::try_from(x).ok()?;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+        y = y.saturating_add(1);
+    }
+    (min_x != u32::MAX).then_some((min_x, min_y, max_x, max_y))
+}
+
 fn legacy_kind(name: &str) -> String {
     let n = name.to_ascii_lowercase();
     if n.starts_with("kick") {
@@ -714,6 +746,10 @@ fn parse_legacy_v2(
     v3_kinds: &HashMap<String, String>,
 ) -> Option<KitLayout> {
     let (bg_w, bg_h) = read_png_size(lib_dir, "GraphicsV2/Background.png").unwrap_or((1100, 800));
+    let (origin_x, origin_y) = background_content_bbox(lib_dir)
+        .map_or((0i64, 0i64), |(x0, y0, _, _)| {
+            (i64::from(x0), i64::from(y0))
+        });
     let mut layout = KitLayout {
         legacy_v2: true,
         ..KitLayout::default()
@@ -749,8 +785,8 @@ fn parse_legacy_v2(
         };
         let frames = animation_frames(&kind, w, h).max(1);
         let frame_h = u64::from(h / frames).max(1);
-        let cx = (x as f64) + f64::from(w) / 2.0 - f64::from(bg_w) / 2.0;
-        let cy = (y as f64) + frame_h as f64 / 2.0 - f64::from(bg_h) / 2.0;
+        let cx = (x + origin_x) as f64 + f64::from(w) / 2.0 - f64::from(bg_w) / 2.0;
+        let cy = (y + origin_y) as f64 + frame_h as f64 / 2.0 - f64::from(bg_h) / 2.0;
         let drum = LayoutDrum {
             id: name.to_owned(),
             alt: 0,
@@ -776,7 +812,9 @@ fn parse_legacy_v2(
             coords: [cx.round() as i32, cy.round() as i32],
             stand_coords: [0, 0],
             angle: 2,
-            background_z: i32::try_from(z).unwrap_or(0),
+            // EZDrummer 2's z value grows away from the viewer (0 drums in
+            // front, 700 cymbals behind); KONTRA's z grows towards the viewer.
+            background_z: 1000i32.saturating_sub(i32::try_from(z).unwrap_or(0)),
             stand_z: -1,
             pos_color_correction: [0, 0, 0],
             stand_color_correction: [0, 0, 0],
@@ -872,19 +910,37 @@ mod tests {
 
     #[test]
     fn ezx2_flat_graphics_v2_layout_pairs_with_graphics_v2_assets() {
-        fn png_header(width: u32, height: u32) -> Vec<u8> {
-            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-            b.extend(width.to_be_bytes());
-            b.extend(height.to_be_bytes());
-            b
+        fn png(width: u32, height: u32, content: (u32, u32, u32, u32)) -> Vec<u8> {
+            let mut out = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut out, width, height);
+                enc.set_color(png::ColorType::Rgb);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut w = enc.write_header().unwrap();
+                let mut pixels = vec![0u8; (width * height * 3) as usize];
+                let (x0, y0, x1, y1) = content;
+                for y in y0..=y1 {
+                    for x in x0..=x1 {
+                        let at = ((y * width + x) * 3) as usize;
+                        pixels[at..at + 3].copy_from_slice(&[255, 255, 255]);
+                    }
+                }
+                w.write_image_data(&pixels).unwrap();
+            }
+            out
         }
         let dir = std::env::temp_dir().join(format!("kontra-tt-layout-v2-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("GraphicsV2")).unwrap();
         std::fs::create_dir_all(dir.join("GraphicsV3")).unwrap();
-        std::fs::write(dir.join("GraphicsV2/Background.png"), png_header(1100, 800)).unwrap();
+        // A 40x30 canvas with a 30x20 content image inset at (5, 4).
+        std::fs::write(
+            dir.join("GraphicsV2/Background.png"),
+            png(40, 30, (5, 4, 34, 23)),
+        )
+        .unwrap();
         // 8x80 kicks split into 10 frames of 8x8.
-        std::fs::write(dir.join("GraphicsV2/Kick.png"), png_header(8, 80)).unwrap();
+        std::fs::write(dir.join("GraphicsV2/Kick.png"), png(8, 80, (0, 0, 7, 79))).unwrap();
         std::fs::write(
             dir.join("GraphicsV2/KitLayout"),
             "# EZX2\n\n\"Kick\" 10 20 30 4 5 AnimOnTop\n",
@@ -901,8 +957,10 @@ mod tests {
         let pos = &layout.positions[0];
         assert_eq!(pos.name, "Kick");
         assert_eq!(pos.kind, "Kick");
-        assert_eq!(pos.coords, [-536, -376]);
-        assert_eq!(pos.background_z, 30);
+        // Content origin (5, 4) + sprite top-left (10, 20) + half an 8x8
+        // frame, minus the 40x30 canvas centre (20, 15).
+        assert_eq!(pos.coords, [-1, 13]);
+        assert_eq!(pos.background_z, 970);
         assert_eq!(pos.drums[0].animations, ["Kick"]);
         let gfx = GraphicsIndex::scan_v2(&dir).unwrap();
         assert_eq!(gfx.background(), Some("GraphicsV2/Background.png"));

@@ -20,6 +20,10 @@ use kontra_format_toontrack::layout::{
     GraphicsIndex, KitLayout, LayoutDrum, LayoutPosition, animation_frames, read_asset_bytes,
     read_asset_prefix,
 };
+use kontra_format_toontrack::player::{
+    MAX_PATTERNS, PLAYER_CC_BASE, PLAYER_CC_NEXT, PLAYER_CC_PREV, PLAYER_CC_STOP, Pattern,
+    patterns_for_library,
+};
 use kontra_ui_model as ui;
 
 type OpaqueKey = (PathBuf, String, u32);
@@ -93,7 +97,7 @@ pub fn interface_with_roots(
         guard.insert(key, count);
         Some(count)
     };
-    let tree = build_with_extras(
+    let mut tree = build_with_extras(
         &view.conf,
         &view.kit,
         layout,
@@ -102,6 +106,7 @@ pub fn interface_with_roots(
         &header_size,
         &opaque,
     );
+    add_midi_player(&mut tree, &patterns_for_library(&view.library_dir));
     tree.validate().ok()?;
     Some(tree)
 }
@@ -118,6 +123,106 @@ fn resolve_asset_root<'a>(
         return (edir.as_path(), rel);
     }
     (dir, asset_path)
+}
+
+/// Adds the compact EZX2 MIDI groove player strip to the bottom margin of
+/// the kit view: one toggle button per pattern plus prev/next/stop variation
+/// controls. Each button sends a reserved MIDI CC to the internal Lua player
+/// script attached by the translator; no library file path is shown or copied.
+fn add_midi_player(tree: &mut ui::Interface, patterns: &[Pattern]) {
+    let Some(page_size) = tree.pages.first().map(|p| p.size) else {
+        return;
+    };
+    let patterns: Vec<&Pattern> = patterns
+        .iter()
+        .filter(|p| !p.variations.is_empty())
+        .take(MAX_PATTERNS)
+        .collect();
+    if patterns.is_empty() {
+        return;
+    }
+    let page = ui::PageRef(0);
+    let margin = 8.0;
+    let gap = 4.0;
+    let row_h = 26.0;
+    let rows = if patterns.len() > 10 { 2 } else { 1 };
+    let cols = patterns.len().div_ceil(rows).max(1);
+    let panel_h = rows as f64 * row_h + (rows.saturating_sub(1)) as f64 * gap + 8.0;
+    let base_y = (page_size.height - panel_h - 2.0).max(0.0);
+    let control_labels = [
+        ("Prev", PLAYER_CC_PREV),
+        ("Next", PLAYER_CC_NEXT),
+        ("Stop", PLAYER_CC_STOP),
+    ];
+    let control_w = 38.0;
+    let controls_w =
+        control_labels.len() as f64 * control_w + (control_labels.len() - 1) as f64 * gap;
+    let label_w = 34.0;
+    let area_x = margin + label_w + gap;
+    let area_w = (page_size.width - margin - controls_w - gap - area_x).max(40.0);
+    let btn_w = ((area_w - gap * (cols - 1) as f64) / cols as f64).max(12.0);
+
+    let mut title = ui::Widget::new(
+        "midi_player_title",
+        page,
+        ui::Rect {
+            x: margin,
+            y: base_y + 4.0,
+            width: label_w,
+            height: 20.0,
+        },
+        ui::Kind::Label,
+    );
+    title.text = "MIDI".to_owned();
+    title.colors.on = Some(ui::Rgba::rgb(0xD8_DC_E4));
+    title.z = 9000;
+    title.intercepts_mouse = false;
+    tree.widgets.push(title);
+
+    for (i, pattern) in patterns.iter().enumerate() {
+        let row = i / cols;
+        let col = i % cols;
+        let cc = PLAYER_CC_BASE + u8::try_from(i).unwrap_or(0);
+        let mut b = ui::Widget::new(
+            format!("midi_play_{i}"),
+            page,
+            ui::Rect {
+                x: area_x + col as f64 * (btn_w + gap),
+                y: base_y + 4.0 + row as f64 * (row_h + gap),
+                width: btn_w,
+                height: row_h,
+            },
+            ui::Kind::Button { momentary: false },
+        );
+        b.text = pattern.name.clone();
+        b.binding = ui::Binding::Cc { cc };
+        b.tooltip = format!("Play / stop MIDI groove: {}", pattern.name);
+        b.colors.background = Some(ui::Rgba::rgb(0x25_2B_35));
+        b.colors.on = Some(ui::Rgba::rgb(0xEE_F1_F6));
+        b.z = 9000;
+        tree.widgets.push(b);
+    }
+    let ctrl_x = page_size.width - margin - controls_w;
+    for (j, (label, cc)) in control_labels.iter().enumerate() {
+        let mut b = ui::Widget::new(
+            format!("midi_ctl_{}", label.to_ascii_lowercase()),
+            page,
+            ui::Rect {
+                x: ctrl_x + j as f64 * (control_w + gap),
+                y: base_y + 4.0,
+                width: control_w,
+                height: row_h,
+            },
+            ui::Kind::Button { momentary: false },
+        );
+        b.text = (*label).to_owned();
+        b.binding = ui::Binding::Cc { cc: *cc };
+        b.tooltip = format!("MIDI groove player: {label}");
+        b.colors.background = Some(ui::Rgba::rgb(0x25_2B_35));
+        b.colors.on = Some(ui::Rgba::rgb(0xEE_F1_F6));
+        b.z = 9000;
+        tree.widgets.push(b);
+    }
 }
 
 /// Builds the kit view from parsed configs, a picture size lookup and an

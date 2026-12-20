@@ -1743,7 +1743,9 @@ fn channel(n: &Node, unknown: &mut Unknowns) -> Channel {
             "xtrafade" => ch.xtrafade = c.num(0).unwrap_or(0.0),
             "route" => ch.route = route(c).or(ch.route),
             "track" => ch.track = c.num(0).map(|v| v as i32).or(ch.track),
-            "sidechain" => ch.sidechain = c.arg(0).map(str::to_owned),
+            "sidechain" => {
+                ch.sidechain = c.arg(0).filter(|s| !s.is_empty()).map(str::to_owned);
+            }
             "send" if c.block.is_some() => ch.sends.extend(send(c)),
             "effect" if c.block.is_some() => ch.effects.push(effect_slot(c)),
             k if CHANNEL_COSMETIC.contains(&k) => {}
@@ -1766,7 +1768,9 @@ fn effect_slot(n: &Node) -> EffectSlot {
         match (c.key(), c.key().parse::<u32>()) {
             ("effect", _) => e.id = c.num(0).map_or(0, |v| v as u32),
             ("active", _) => e.active = c.num(0).is_none_or(|v| v != 0.0),
-            ("sidechain", _) => e.sidechain = c.arg(0).map(str::to_owned),
+            ("sidechain", _) => {
+                e.sidechain = c.arg(0).filter(|s| !s.is_empty()).map(str::to_owned);
+            }
             (_, Ok(i)) => e.params.extend(c.num(0).map(|v| (i, v))),
             _ => e.other.push(c.clone()),
         }

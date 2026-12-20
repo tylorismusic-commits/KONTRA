@@ -14,10 +14,12 @@
 //! ratio, Q, percent, or discrete step) through the binary's parameter curve
 //! evaluator (`[ref]`), with the parameter's natural default when omitted.
 
+use base64::Engine as _;
 use kontra_ir as ir;
 use kontra_kontakt_effects::delays;
 
 use crate::config::EffectSlot;
+use crate::text::Node;
 
 /// What kind of KONTRA unit a built-in type maps onto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -943,6 +945,9 @@ pub fn effect_chain(slot: &EffectSlot) -> Vec<(ir::Effect, Option<String>)> {
     if let Some(chain) = sd2_chain(slot) {
         return chain;
     }
+    if let Some(chain) = external_chain(slot) {
+        return chain;
+    }
     let id = canonical(slot.id);
     if id == 0 {
         return Vec::new();
@@ -1002,6 +1007,205 @@ pub fn effect_chain(slot: &EffectSlot) -> Vec<(ir::Effect, Option<String>)> {
             let _ = name;
             effect(slot).into_iter().collect()
         }
+    }
+}
+
+/// EZX2 stores its built-in channel effects as an `effect 6` external
+/// wrapper holding a base64 `chunk` with the XML parameter snapshot. Decode
+/// that chain into KONTRA units; `None` when the slot carries no such chunk.
+fn external_chain(slot: &EffectSlot) -> Option<Vec<(ir::Effect, Option<String>)>> {
+    if slot.id != 6 {
+        return None;
+    }
+    let mut nodes = slot.other.iter();
+    let mut chunk = None;
+    while let Some(n) = nodes.next() {
+        if n.key() == "chunk" {
+            chunk = nodes.next().map(Node::key);
+            break;
+        }
+    }
+    let text = chunk?;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .or_else(|_| {
+            base64::engine::general_purpose::STANDARD_NO_PAD.decode(text.trim_end_matches('='))
+        })
+        .ok()?;
+    let start = raw.iter().position(|&b| b == b'<')?;
+    let end = raw.iter().rposition(|&b| b == b'>')?;
+    let xml = std::str::from_utf8(raw.get(start..=end)?).ok()?;
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let channel = doc.descendants().find(|n| n.has_tag_name("channel"))?;
+    let slots = channel.children().find(|n| n.has_tag_name("slots"))?;
+    let mut out = Vec::new();
+    for fx in slots.children().filter(|n| n.has_tag_name("effect")) {
+        if let Some(effect) = external_effect(&fx, slot) {
+            out.push(effect);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn external_effect(
+    node: &roxmltree::Node<'_, '_>,
+    slot: &EffectSlot,
+) -> Option<(ir::Effect, Option<String>)> {
+    let id = node.attribute("id")?;
+    if matches!(id, "TA_DUMMY" | "TA_GLOBAL" | "TA_OUTPUT") {
+        return None;
+    }
+    let mut params = std::collections::HashMap::new();
+    if let Some(block) = node.children().find(|n| n.has_tag_name("parameters")) {
+        for p in block.children().filter(|n| n.has_tag_name("parameter")) {
+            if let (Some(name), Some(value)) = (p.attribute("name"), p.attribute("user_value"))
+                && let Ok(v) = value.parse::<f32>()
+            {
+                params.insert(name, v);
+            }
+        }
+    }
+    let p = |name: &str, default: f32| params.get(name).copied().unwrap_or(default);
+    let bypass = !slot.active || p("power", 1.0) < 0.5;
+    let make = |kind: ir::EffectKind, output: f32, note: Option<String>| {
+        Some((
+            ir::Effect {
+                kind,
+                bypass,
+                output,
+                dry: 0.0,
+            },
+            note,
+        ))
+    };
+    match id {
+        "TA_TOONTRACK_EQ2" => {
+            let mut bands = Vec::new();
+            let low_shape = if p("low_mode", 0.0) < 0.5 {
+                ir::Shape::LowShelf
+            } else {
+                ir::Shape::Peak
+            };
+            let high_shape = if p("high_mode", 0.0) < 0.5 {
+                ir::Shape::HighShelf
+            } else {
+                ir::Shape::Peak
+            };
+            let specs = [
+                ("low", low_shape),
+                ("mid1", ir::Shape::Peak),
+                ("mid2", ir::Shape::Peak),
+                ("mid3", ir::Shape::Peak),
+                ("high", high_shape),
+            ];
+            for (prefix, shape) in specs {
+                let on = p(&format!("{prefix}_onoff"), 1.0) >= 0.5;
+                let gain = p(&format!("{prefix}_gain"), 0.0);
+                if !on || gain.abs() < 0.01 {
+                    continue;
+                }
+                bands.push(bell(
+                    shape,
+                    gain,
+                    p(&format!("{prefix}_freq"), 1000.0),
+                    p(&format!("{prefix}_q"), 1.0),
+                ));
+            }
+            make(
+                ir::EffectKind::Eq(strongest(bands.into_iter())),
+                db_to_gain(p("level", 0.0)),
+                Some("Toontrack EQ2 approximated".to_owned()),
+            )
+        }
+        "TA_TOONTRACK_COMPR" => {
+            let sc = p("sidechain", 0.0);
+            let c = ir::Compressor {
+                threshold_db: p("threshold", 0.0),
+                ratio: p("ratio", 1.0).max(1.0),
+                knee_db: 0.0,
+                attack_ms: p("attack", 0.0) * 1000.0,
+                release_ms: p("release", 0.1) * 1000.0,
+                makeup_db: p("makeup", 0.0),
+                makeup_slope: 0.0,
+                mix: (p("parallel", 100.0) / 100.0).clamp(0.0, 1.0),
+                link: true,
+                link_mode: ir::CompLinkMode::StereoMax,
+                detector: ir::Detector::Input,
+                sidechain_hz: (sc > 20.5).then_some(sc),
+                sidechain_bus: None,
+            };
+            make(
+                ir::EffectKind::Compressor(c),
+                db_to_gain(p("level", 0.0)),
+                Some("Toontrack compressor approximated".to_owned()),
+            )
+        }
+        "TA_TRANSIENT_DESIGNER" => make(
+            ir::EffectKind::Transient(ir::Transient {
+                attack: p("attack", 0.0),
+                sustain: p("sustain", 0.0),
+                gain_db: 0.0,
+                clip: false,
+            }),
+            db_to_gain(p("level", 0.0)),
+            Some("Toontrack transient designer approximated".to_owned()),
+        ),
+        "TA_TOONTRACK_LPFHPF" => {
+            let hp = (p("hpf_onoff", 0.0) >= 0.5).then(|| p("hpf_freq", 20.0));
+            let lp = (p("lpf_onoff", 0.0) >= 0.5).then(|| p("lpf_freq", 20_000.0));
+            make(
+                ir::EffectKind::EqPass {
+                    bands: [ir::Bell::FLAT; 4],
+                    hp_hz: hp,
+                    lp_hz: lp,
+                },
+                db_to_gain(p("level", 0.0)),
+                Some("Toontrack filter approximated".to_owned()),
+            )
+        }
+        "TA_EQ84" => {
+            let mut bands = Vec::new();
+            if p("low-gain", 0.0).abs() >= 0.01 {
+                bands.push(bell(
+                    ir::Shape::LowShelf,
+                    p("low-gain", 0.0),
+                    p("low-freq", 100.0),
+                    p("low-q", 1.0),
+                ));
+            }
+            if p("mid-gain", 0.0).abs() >= 0.01 {
+                bands.push(bell(
+                    ir::Shape::Peak,
+                    p("mid-gain", 0.0),
+                    p("mid-freq", 1000.0),
+                    p("mid-q", 1.0),
+                ));
+            }
+            if p("high-gain", 0.0).abs() >= 0.01 {
+                bands.push(bell(
+                    ir::Shape::HighShelf,
+                    p("high-gain", 0.0),
+                    p("high-freq", 8000.0),
+                    p("high-q", 1.0),
+                ));
+            }
+            let hp = (p("hpf-bypass", 1.0) < 0.5).then(|| 20.0 + p("hpf-freq", 0.0) * 1000.0);
+            let lp = (p("lpf-bypass", 1.0) < 0.5)
+                .then(|| 20_000.0 * p("lpf-freq", 1.0).clamp(0.01, 1.0));
+            make(
+                ir::EffectKind::EqPass {
+                    bands: strongest(bands.into_iter()),
+                    hp_hz: hp,
+                    lp_hz: lp,
+                },
+                db_to_gain(p("input", 0.0)),
+                Some("Toontrack EQ approximated".to_owned()),
+            )
+        }
+        _ => Some((
+            placeholder(ir::EffectKind::Other, slot),
+            Some(format!("Toontrack {id} not modeled")),
+        )),
     }
 }
 
@@ -3225,6 +3429,35 @@ mod tests {
             c670.iter()
                 .filter_map(|(_, n)| n.as_ref())
                 .any(|n| n.contains("Comp 670"))
+        );
+    }
+    #[test]
+    fn external_effect_chunk_xml_maps_to_kontra_units() {
+        use crate::text::parse;
+        let xml = r#"<internal_representation format_version="1"><current_preset><channels><channel><slots><effect id="TA_TOONTRACK_EQ2"><parameters><parameter name="power" user_value="1"/><parameter name="low_onoff" user_value="1"/><parameter name="low_gain" user_value="3"/><parameter name="low_freq" user_value="120"/><parameter name="low_q" user_value="1"/><parameter name="high_onoff" user_value="1"/><parameter name="high_gain" user_value="-2"/><parameter name="high_freq" user_value="8000"/><parameter name="high_q" user_value="1"/><parameter name="level" user_value="-1.5"/></parameters></effect></slots></channel></channels></current_preset></internal_representation>"#;
+        let raw = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(format!("VC2!C\x18\0\0{xml}"))
+        };
+        let other = parse(&format!("chunk 2 2\n{raw}\n")).unwrap();
+        let slot = EffectSlot {
+            slot: 0,
+            id: 6,
+            active: true,
+            sidechain: None,
+            params: Vec::new(),
+            other,
+        };
+        let chain = effect_chain(&slot);
+        assert_eq!(chain.len(), 1);
+        assert!(matches!(chain[0].0.kind, ir::EffectKind::Eq(_)));
+        assert!(chain[0].0.output < 1.0);
+        assert!(
+            !chain[0]
+                .1
+                .as_deref()
+                .unwrap_or("")
+                .contains("external plugin")
         );
     }
 }
