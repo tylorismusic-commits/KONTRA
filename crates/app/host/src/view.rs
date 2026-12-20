@@ -232,7 +232,7 @@ impl PlayerMidiState {
 
     fn label_text(&self) -> String {
         let Some(pattern) = self.selected.and_then(|i| self.patterns.get(i)) else {
-            return "Select MIDI groove".to_owned();
+            return "Select a groove".to_owned();
         };
         let Some(variation) = pattern.variations.get(self.variation) else {
             return pattern.name.clone();

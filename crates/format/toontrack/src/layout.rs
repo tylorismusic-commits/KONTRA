@@ -844,7 +844,7 @@ fn parse_legacy_v2(
         let lift = if matches!(kind.as_str(), "Cymbal" | "Hihat")
             && has_top_stem(lib_dir, &rel, h, frames)
         {
-            -15i64
+            -24i64
         } else {
             0
         };

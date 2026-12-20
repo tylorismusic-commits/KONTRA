@@ -380,6 +380,8 @@ pub struct View {
     pub sound_focus: [usize; 2],
     pub keys_hidden: bool,
     pub keyboard_hidden: bool,
+    /// Hide the drum-swap selector row under kit faces.
+    pub swap_tray_hidden: bool,
     pub octave: i8,
     pub playing: Option<u8>,
     pub pitch: f64,
@@ -1155,6 +1157,16 @@ fn header(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) -> El {
     if keyboard.changed {
         app.view.keyboard_hidden = !app.view.keyboard_hidden;
     }
+    let kit_pieces = icon_button(
+        ui,
+        "kit-pieces",
+        Icon::Grid,
+        "Show/hide drum selector row",
+        !app.view.swap_tray_hidden,
+    );
+    if kit_pieces.changed {
+        app.view.swap_tray_hidden = !app.view.swap_tray_hidden;
+    }
     let thru = button(ui, "midi-thru", "MIDI Thru", app.midi_thru);
     if thru.changed {
         app.midi_thru = !app.midi_thru;
@@ -1196,6 +1208,7 @@ fn header(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) -> El {
         vrule().h(CONTROL * 0.6),
         mixer.el,
         keyboard.el,
+        kit_pieces.el,
         thru.el.tip("Pass MIDI through to the host"),
         panic.el.tip("Stop every note"),
     ];

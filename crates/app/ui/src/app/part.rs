@@ -136,7 +136,11 @@ pub(super) fn view(
                 .map_or((0., 0.), |p| (p.size.width, p.shown_height()));
             // Menus the face keeps off its picture (drum swaps) sit in a tray
             // under it, at the interface scale: the page fits the room left.
-            let swaps = tray_menus(&face.tree);
+            let swaps = if v.swap_tray_hidden {
+                Vec::new()
+            } else {
+                tray_menus(&face.tree)
+            };
             let has_indicators = tray_has_indicators(&face.tree, &swaps);
             let tray_h = tray_height(swaps.len(), room.0, has_indicators);
             let scale = if single {
@@ -235,15 +239,19 @@ pub(super) fn view(
             };
             let overflow_x = size.0 * scale > room.0 + 0.5 && room.0 > 0.;
             let overflow_y = size.1 * scale + tray_h > room.1 + 0.5 && room.1 > 0.;
-            let tray = swap_tray(
-                ui,
-                &face.tree,
-                &mut face.pictures,
-                &swaps,
-                (n, room.0),
-                v,
-                out,
-            );
+            let tray = if swaps.is_empty() {
+                None
+            } else {
+                swap_tray(
+                    ui,
+                    &face.tree,
+                    &mut face.pictures,
+                    &swaps,
+                    (n, room.0),
+                    v,
+                    out,
+                )
+            };
             if let Some(id) = opened {
                 v.menu = Some(id);
                 ui.request_frame();

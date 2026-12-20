@@ -142,79 +142,124 @@ fn add_midi_player(tree: &mut ui::Interface, patterns: &[Pattern]) {
         return;
     }
     let page = ui::PageRef(0);
-    let margin = 8.0;
+    let inner = 12.0;
     let gap = 4.0;
-    let row_h = 26.0;
-    let rows = if patterns.len() > 10 { 2 } else { 1 };
+    let header_h = 24.0;
+    let row_h = 24.0;
+    let pad = 6.0;
+    let rows = if patterns.len() > 9 { 2 } else { 1 };
     let cols = patterns.len().div_ceil(rows).max(1);
-    let panel_h = rows as f64 * row_h + (rows.saturating_sub(1)) as f64 * gap + 8.0;
+    let panel_h =
+        pad + header_h + gap + rows as f64 * row_h + (rows.saturating_sub(1)) as f64 * gap + pad;
     let base_y = (page_size.height - panel_h - 2.0).max(0.0);
+    let panel_x = 4.0;
+    let panel_w = (page_size.width - 2.0 * panel_x).max(40.0);
+    let header_y = base_y + pad;
+
+    // Rounded dark card + slim accent strip, matching KONTRA's plugin chrome.
+    let mut backdrop = ui::Widget::new(
+        "midi_player_bg",
+        page,
+        ui::Rect {
+            x: panel_x,
+            y: base_y + 1.0,
+            width: panel_w,
+            height: panel_h,
+        },
+        ui::Kind::Shape(ui::Shape::Rect { radius: 10.0 }),
+    );
+    backdrop.colors.background = Some(ui::Rgba {
+        r: 15,
+        g: 19,
+        b: 26,
+        a: 242,
+    });
+    backdrop.z = 8990;
+    backdrop.intercepts_mouse = false;
+    tree.widgets.push(backdrop);
+
+    let mut accent = ui::Widget::new(
+        "midi_player_accent",
+        page,
+        ui::Rect {
+            x: inner,
+            y: header_y + 8.0,
+            width: 3.0,
+            height: 8.0,
+        },
+        ui::Kind::Shape(ui::Shape::Rect { radius: 1.5 }),
+    );
+    accent.colors.background = Some(ui::Rgba::rgb(0x5B_8D_EF));
+    accent.z = 8992;
+    accent.intercepts_mouse = false;
+    tree.widgets.push(accent);
+
+    // Text styles for a plugin-like hierarchy.
+    let title_style = ui::StyleRef(tree.styles.len());
+    tree.styles.push(ui::TextStyle {
+        font: ui::Font::Stock(0),
+        size: Some(10.0),
+        weight: Some(600.0),
+        inset: Some([0.0, 0.0]),
+        color: ui::Rgba::rgb(0x8F_A4_C0),
+        align: ui::Align::Left,
+    });
+    let now_style = ui::StyleRef(tree.styles.len());
+    tree.styles.push(ui::TextStyle {
+        font: ui::Font::Stock(0),
+        size: Some(11.0),
+        weight: Some(500.0),
+        inset: Some([0.0, 0.0]),
+        color: ui::Rgba::rgb(0xE7_ED_F7),
+        align: ui::Align::Left,
+    });
+    let button_style = ui::StyleRef(tree.styles.len());
+    tree.styles.push(ui::TextStyle {
+        font: ui::Font::Stock(0),
+        size: Some(10.0),
+        weight: Some(500.0),
+        inset: Some([0.0, 0.0]),
+        color: ui::Rgba::rgb(0xDC_E4_F0),
+        align: ui::Align::Center,
+    });
+
+    let mut title = ui::Widget::new(
+        "midi_player_title",
+        page,
+        ui::Rect {
+            x: inner + 10.0,
+            y: header_y + 4.0,
+            width: 96.0,
+            height: header_h - 8.0,
+        },
+        ui::Kind::Label,
+    );
+    title.text = "MIDI PLAYER".to_owned();
+    title.style = Some(title_style);
+    title.colors.on = Some(ui::Rgba::rgb(0x8F_A4_C0));
+    title.z = 8999;
+    title.intercepts_mouse = false;
+    tree.widgets.push(title);
+
     let control_labels = [
         ("Prev", PLAYER_CC_PREV),
         ("Next", PLAYER_CC_NEXT),
         ("Stop", PLAYER_CC_STOP),
         ("Mixer", PLAYER_CC_MIXER),
     ];
-    let control_w = 38.0;
+    let control_w = 42.0;
     let controls_w =
         control_labels.len() as f64 * control_w + (control_labels.len() - 1) as f64 * gap;
-    let label_w = 34.0;
-    let area_x = margin + label_w + gap;
-    let area_w = (page_size.width - margin - controls_w - gap - area_x).max(40.0);
-    let btn_w = ((area_w - gap * (cols - 1) as f64) / cols as f64).max(12.0);
-
-    let mut title = ui::Widget::new(
-        "midi_player_title",
-        page,
-        ui::Rect {
-            x: margin,
-            y: base_y + 4.0,
-            width: label_w,
-            height: 20.0,
-        },
-        ui::Kind::Label,
-    );
-    title.text = "MIDI".to_owned();
-    title.colors.on = Some(ui::Rgba::rgb(0xD8_DC_E4));
-    title.z = 9000;
-    title.intercepts_mouse = false;
-    tree.widgets.push(title);
-
-    for (i, pattern) in patterns.iter().enumerate() {
-        let row = i / cols;
-        let col = i % cols;
-        let cc = PLAYER_CC_BASE + u8::try_from(i).unwrap_or(0);
-        let mut b = ui::Widget::new(
-            format!("midi_play_{i}"),
-            page,
-            ui::Rect {
-                x: area_x + col as f64 * (btn_w + gap),
-                y: base_y + 4.0 + row as f64 * (row_h + gap),
-                width: btn_w,
-                height: row_h,
-            },
-            ui::Kind::Button { momentary: false },
-        );
-        b.text = pattern.name.clone();
-        b.binding = ui::Binding::Cc { cc };
-        b.tooltip = format!("Play / stop MIDI groove: {}", pattern.name);
-        b.colors.background = Some(ui::Rgba::rgb(0x25_2B_35));
-        b.colors.on = Some(ui::Rgba::rgb(0xEE_F1_F6));
-        b.z = 9000;
-        b.initial_value = 0.0;
-        b.value = Some(ui::Value::Integer(0));
-        tree.widgets.push(b);
-    }
-    let ctrl_x = page_size.width - margin - controls_w;
+    let ctrl_x = page_size.width - inner - controls_w;
     for (j, (label, cc)) in control_labels.iter().enumerate() {
         let mut b = ui::Widget::new(
             format!("midi_ctl_{}", label.to_ascii_lowercase()),
             page,
             ui::Rect {
                 x: ctrl_x + j as f64 * (control_w + gap),
-                y: base_y + 4.0,
+                y: header_y,
                 width: control_w,
-                height: row_h,
+                height: header_h,
             },
             ui::Kind::Button { momentary: false },
         );
@@ -224,44 +269,77 @@ fn add_midi_player(tree: &mut ui::Interface, patterns: &[Pattern]) {
             "Mixer" => "Open KONTRA's mixer for this Toontrack kit".to_owned(),
             other => format!("MIDI groove player: {other}"),
         };
-        b.colors.background = Some(ui::Rgba::rgb(0x25_2B_35));
-        b.colors.on = Some(ui::Rgba::rgb(0xEE_F1_F6));
-        b.z = 9000;
+        b.style = Some(button_style);
+        b.z = 8998;
         b.initial_value = 0.0;
         b.value = Some(ui::Value::Integer(0));
         tree.widgets.push(b);
     }
 
-    // Now-playing / drag-out label in the free tail of the last pattern row.
-    let last_count = if rows > 1 {
-        patterns.len().saturating_sub((rows - 1) * cols)
-    } else {
-        patterns.len()
-    };
-    let label_x = area_x + last_count as f64 * (btn_w + gap);
-    let label_y = if rows > 1 {
-        base_y + 4.0 + (rows - 1) as f64 * (row_h + gap)
-    } else {
-        base_y + 4.0
-    };
-    let label_width = (page_size.width - margin - label_x).max(80.0);
+    // Now-playing pill in the header: selected variation file, drag to export.
+    let now_x = inner + 114.0;
+    let now_w = (ctrl_x - 12.0 - now_x).max(120.0);
+    let mut pill = ui::Widget::new(
+        "midi_player_pill",
+        page,
+        ui::Rect {
+            x: now_x,
+            y: header_y + 1.0,
+            width: now_w,
+            height: header_h - 2.0,
+        },
+        ui::Kind::Shape(ui::Shape::Rect { radius: 6.0 }),
+    );
+    pill.colors.background = Some(ui::Rgba::rgb(0x1B_23_32));
+    pill.z = 8991;
+    pill.intercepts_mouse = false;
+    tree.widgets.push(pill);
+
     let mut now = ui::Widget::new(
         "midi_now_playing",
         page,
         ui::Rect {
-            x: label_x,
-            y: label_y,
-            width: label_width,
-            height: row_h,
+            x: now_x + 10.0,
+            y: header_y + 4.0,
+            width: (now_w - 20.0).max(40.0),
+            height: header_h - 8.0,
         },
         ui::Kind::Label,
     );
-    now.text = "Select MIDI groove".to_owned();
+    now.text = "Select a groove".to_owned();
     now.active_index = Some(0);
     now.tooltip = "Selected MIDI file — drag it out to your DAW or desktop".to_owned();
-    now.colors.on = Some(ui::Rgba::rgb(0xEE_F1_F6));
-    now.z = 9001;
+    now.style = Some(now_style);
+    now.colors.on = Some(ui::Rgba::rgb(0xE7_ED_F7));
+    now.z = 8999;
     tree.widgets.push(now);
+
+    let row_start = header_y + header_h + gap;
+    let btn_w = ((page_size.width - 2.0 * inner - gap * (cols - 1) as f64) / cols as f64).max(20.0);
+    for (i, pattern) in patterns.iter().enumerate() {
+        let row = i / cols;
+        let col = i % cols;
+        let cc = PLAYER_CC_BASE + u8::try_from(i).unwrap_or(0);
+        let mut b = ui::Widget::new(
+            format!("midi_play_{i}"),
+            page,
+            ui::Rect {
+                x: inner + col as f64 * (btn_w + gap),
+                y: row_start + row as f64 * (row_h + gap),
+                width: btn_w,
+                height: row_h,
+            },
+            ui::Kind::Button { momentary: false },
+        );
+        b.text = pattern.name.clone();
+        b.binding = ui::Binding::Cc { cc };
+        b.tooltip = format!("Play / stop MIDI groove: {}", pattern.name);
+        b.style = Some(button_style);
+        b.z = 8998;
+        b.initial_value = 0.0;
+        b.value = Some(ui::Value::Integer(0));
+        tree.widgets.push(b);
+    }
 }
 
 /// Builds the kit view from parsed configs, a picture size lookup and an
@@ -563,33 +641,37 @@ pub fn build_with_extras(
 
         // White hit flash artwork (EZX2 `<Position>-hilite.png`), shown briefly
         // on notes from clicks, hardware MIDI and the internal groove player.
-        if let (Some(path), Some(key)) = (&loaded.hit_flash_path, loaded.primary_key) {
+        // One overlay per trigger key so every articulation lights the piece;
+        // same z as the drum keeps front pieces (popcorn side snare) above it.
+        if let Some(path) = &loaded.hit_flash_path {
             let asset = bld.image_asset(path, 1, Some((loaded.frame_w, loaded.frame_h)));
-            let mut flash = ui::Widget::new(
-                format!("hitflash_{}", rp.widget_suffix),
-                page,
-                ui::Rect {
-                    x: drum_x,
-                    y: drum_y,
-                    width: dw,
-                    height: dh,
-                },
-                ui::Kind::Image,
-            );
-            flash.z = bg_z + 3;
-            flash.hidden = true;
-            flash.intercepts_mouse = false;
-            flash.source_id = Some(i32::from(key));
-            flash.images.push(ui::ImageUse {
-                asset,
-                role: ui::Role::Background,
-                frame: Some(0),
-                part: 0,
-                inset: [0.0, 0.0],
-                strip_mode: ui::StripMode::Fixed(0),
-                hit_shape: ui::HitShape::Rect,
-            });
-            bld.ui.widgets.push(flash);
+            for &key in &loaded.hit_flash_keys {
+                let mut flash = ui::Widget::new(
+                    format!("hitflash_{}_{key}", rp.widget_suffix),
+                    page,
+                    ui::Rect {
+                        x: drum_x,
+                        y: drum_y,
+                        width: dw,
+                        height: dh,
+                    },
+                    ui::Kind::Image,
+                );
+                flash.z = bg_z;
+                flash.hidden = true;
+                flash.intercepts_mouse = false;
+                flash.source_id = Some(i32::from(key));
+                flash.images.push(ui::ImageUse {
+                    asset,
+                    role: ui::Role::Background,
+                    frame: Some(0),
+                    part: 0,
+                    inset: [0.0, 0.0],
+                    strip_mode: ui::StripMode::Fixed(0),
+                    hit_shape: ui::HitShape::Rect,
+                });
+                bld.ui.widgets.push(flash);
+            }
         }
 
         // Kick pedal / animation overlay (animated strip when multi-frame).
@@ -1182,6 +1264,8 @@ struct LoadedDrumView<'a> {
     main_frames: u32,
     /// EZX2 white hit-highlight PNG (`<Position>-hilite.png`), if present.
     hit_flash_path: Option<String>,
+    /// Every MIDI key that triggers a pad at this position (for hit flashes).
+    hit_flash_keys: Vec<u8>,
     frame_w: u32,
     frame_h: u32,
     stand: Option<(String, u32, u32)>,
@@ -1455,6 +1539,15 @@ fn load_drum_view<'a>(
         .find_map(|a| pad_key(&a.pad))
         .or_else(|| pos_pads.iter().find_map(|p| pick_pad_key(p, &mainkeys)));
     let primary_velocity = primary_art.map_or(1.0, |a| a.velocity);
+    let mut hit_flash_keys: Vec<u8> = pos_pads
+        .iter()
+        .flat_map(|p| p.notes.iter().copied())
+        .collect();
+    if let Some(key) = primary_key {
+        hit_flash_keys.push(key);
+    }
+    hit_flash_keys.sort_unstable();
+    hit_flash_keys.dedup();
 
     // Emit a secondary articulation zone (ride bell, snare sidestick) only
     // when its highlight marks a focused part of the drum: fewer than half
@@ -1576,6 +1669,7 @@ fn load_drum_view<'a>(
         main_path,
         main_frames,
         hit_flash_path,
+        hit_flash_keys,
         frame_w,
         frame_h,
         stand,
