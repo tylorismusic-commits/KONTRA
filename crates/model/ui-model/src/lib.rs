@@ -1192,7 +1192,7 @@ impl Interface {
             out.sort_by_key(|n| {
                 let w = self.widgets.get(n.0);
                 let z = w.map_or(0, |w| {
-                    if w.parent.is_none() && !matches!(w.kind, Kind::Panel) {
+                    if w.parent.is_none() && !matches!(w.kind, Kind::Panel) && w.z == 0 {
                         w.z.max(root_z)
                     } else {
                         w.z
