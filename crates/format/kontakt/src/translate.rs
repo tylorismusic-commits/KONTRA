@@ -264,6 +264,7 @@ pub(crate) fn instrument(
     saved: &[Vec<String>],
     encrypted: Option<bool>,
     native: Option<crate::snapshot::Native>,
+    shared_resolver: Option<&std::sync::Mutex<crate::samples::Resolver>>,
 ) -> Result<ir::Instrument, Error> {
     use kontra_format::timing::span;
     let decode = |what| move |e: ni_file::Error| Error::new(path, what, e);
@@ -471,13 +472,21 @@ pub(crate) fn instrument(
         .find_first(GROUP_LIST)
         .ok_or_else(|| Error::new(path, "group list", "missing"))
         .and_then(|c| GroupList::try_from(c).map_err(decode("group list")))?;
-    let mut resolver = Resolver::new(path, monolith).map_err(|e| Error::new(path, "samples", e))?;
+    let mut guard =
+        shared_resolver.map(|m| m.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let mut owned = None;
+    let resolver = match guard.as_deref_mut() {
+        Some(resolver) => resolver,
+        None => {
+            owned.insert(Resolver::new(path, monolith).map_err(|e| Error::new(path, "samples", e))?)
+        }
+    };
     let (table, others) = crate::impulse::file_tables(chunks)
         .transpose()
         .map_err(decode("sample table"))?
         .unwrap_or_default();
     let mut impulses =
-        crate::impulse::Impulses::new(others, &mut resolver, path, resources, preferred_container);
+        crate::impulse::Impulses::new(others, resolver, path, resources, preferred_container);
     let mut criteria = Vec::new();
     let mut slots = crate::effects::Slots::default();
     // A snapshot's racks and group effects stand in for the base's.

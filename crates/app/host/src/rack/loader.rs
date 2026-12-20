@@ -194,6 +194,8 @@ impl Rack {
     }
 
     pub(crate) fn post(&mut self, mut job: Job) -> Result<(), crate::Error> {
+        // A full load replaces any snapshot recall still being built.
+        self.cancel_native(job.part);
         if let Some(progress) = self.store.progress() {
             progress.begin();
         }

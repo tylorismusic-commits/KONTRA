@@ -394,7 +394,7 @@ fn slots_from_root(
         });
         let stream = KontaktChunks([Some(program), table].into_iter().flatten().collect());
         let mut instrument =
-            translate::instrument(at, &stream, monolith.clone(), &[], encrypted, None)?;
+            translate::instrument(at, &stream, monolith.clone(), &[], encrypted, None, None)?;
         let folder = tool.as_deref().and_then(Path::parent);
         for s in &mut instrument.scripts {
             s.container = folder.map(Path::to_path_buf);

@@ -692,28 +692,145 @@ pub fn wake_unpurged(
     store: &mut Store,
     open: &Open<'_>,
 ) -> Option<(Plan, Vec<ir::Diagnostic>, usize)> {
-    let active: Vec<u32> = plan
+    let active: Vec<&Dormant> = plan
         .dormant
         .iter()
         .filter(|d| plan.groups.get(d.group as usize).is_some_and(|g| !g.purged))
-        .map(|d| d.group)
         .collect();
     if active.is_empty() {
         return None;
     }
     let mut out = plan.clone();
-    let (mut diagnostics, mut count) = (Vec::new(), 0usize);
-    let mut woke = Vec::with_capacity(active.len());
-    for group in active {
-        let Some(d) = plan.dormant.iter().find(|d| d.group == group) else {
-            continue;
+    let mut diagnostics = Vec::new();
+
+    // Long-lived groups are shared with the sample loading pass below; keep
+    // their location in the combined instrument so their loaded samples can
+    // be found again without opening each group separately.
+    struct Slot<'a> {
+        dormant: &'a Dormant,
+        rules: ZoneRules,
+        /// For sample groups, source sample index -> index in the combined
+        /// instrument's samples.
+        map: Vec<usize>,
+    }
+    let mut slots: Vec<Slot<'_>> = Vec::with_capacity(active.len());
+    let mut combined_groups: Vec<ir::Group> = Vec::new();
+    let mut combined_samples: Vec<ir::Sample> = Vec::new();
+    let mut seen: HashMap<(std::path::PathBuf, u64, Option<u64>), usize> = HashMap::new();
+    for d in active {
+        let rules = wake_rules(plan, d);
+        let mut source = d.source.clone();
+        source.purged = false;
+        let mut map = Vec::new();
+        // Oscillator and granular groups carry a sentinel sample rather than
+        // samples of their own; they are woken after the batch load.
+        let osc = {
+            let mut probe = Vec::new();
+            oscillator_of(&source, &mut probe).is_some()
+                || matches!(granular_of(&source), Some((None, _)))
         };
-        let group_rules = wake_rules(plan, d);
-        let (diags, loaded) = wake_group_into(&mut out, d, &group_rules, store, open);
-        diagnostics.extend(diags);
-        count += loaded;
+        if !osc {
+            let granular_info = granular_of(&source);
+            for z in &mut source.zones {
+                let local_idx = granular_info.and_then(|(s, _)| s).unwrap_or(z.sample);
+                let Some(local) = d.samples.get(local_idx) else {
+                    map.push(usize::MAX);
+                    continue;
+                };
+                let key = (local.file.clone(), local.offset, local.len);
+                let idx = *seen.entry(key).or_insert_with(|| {
+                    let index = combined_samples.len();
+                    combined_samples.push(local.clone());
+                    index
+                });
+                map.push(idx);
+                z.sample = idx;
+            }
+            combined_groups.push(source.clone());
+        }
+        slots.push(Slot {
+            dormant: d,
+            rules,
+            map,
+        });
+    }
+    let loaded = if combined_groups.is_empty() {
+        Vec::new()
+    } else {
+        let instrument = ir::Instrument {
+            groups: combined_groups,
+            samples: combined_samples,
+            ..ir::Instrument::DEFAULT
+        };
+        load_samples(&instrument, store, open, &mut diagnostics)
+    };
+    let client = store.client();
+    let mut woke = Vec::with_capacity(slots.len());
+    for slot in &slots {
+        let d = slot.dormant;
+        let group = d.group;
+        let mut source = d.source.clone();
+        source.purged = false;
+        let mut probe = Vec::new();
+        if let Some((osc, tune_semitones)) = oscillator_of(&source, &mut probe) {
+            let Some(sentinel) = load_osc_sentinel(store) else {
+                diagnostics.extend(probe);
+                continue;
+            };
+            if let Some(g) = out.groups.get_mut(group as usize) {
+                g.oscillator = Some(osc);
+            }
+            for (member, z) in source.zones.iter().enumerate() {
+                let mut built =
+                    osc_zone((&source, group, &slot.rules), z, &sentinel, tune_semitones);
+                built.member = u16::try_from(member).unwrap_or(u16::MAX);
+                out.zones.push(built);
+            }
+            diagnostics.extend(probe);
+            woke.push(group);
+            continue;
+        }
+        let granular_info = granular_of(&source);
+        if let Some((None, spec)) = granular_info {
+            let Some(sentinel) = load_osc_sentinel(store) else {
+                diagnostics.extend(probe);
+                continue;
+            };
+            if let Some(g) = out.groups.get_mut(group as usize) {
+                g.granular = Some(spec);
+            }
+            for (member, z) in source.zones.iter().enumerate() {
+                let mut built = osc_zone((&source, group, &slot.rules), z, &sentinel, 0.0);
+                built.root = z.root;
+                built.sample_rate = 48_000;
+                built.member = u16::try_from(member).unwrap_or(u16::MAX);
+                out.zones.push(built);
+            }
+            diagnostics.extend(probe);
+            woke.push(group);
+            continue;
+        }
+        diagnostics.extend(probe);
+        for (member, z) in source.zones.iter().enumerate() {
+            let local = granular_info.and_then(|(s, _)| s).unwrap_or(z.sample);
+            let Some(from) = d.samples.get(local) else {
+                continue;
+            };
+            let combined = slot.map.get(local).copied().unwrap_or(usize::MAX);
+            let Some(Some(sample)) = loaded.get(combined) else {
+                continue;
+            };
+            let mut z_eff = z.clone();
+            if granular_info.is_some() && z_eff.end == 0 {
+                z_eff.end = from.frames;
+            }
+            let mut built = zone((&source, group, &slot.rules), &z_eff, from, sample, &client);
+            built.member = u16::try_from(member).unwrap_or(u16::MAX);
+            out.zones.push(built);
+        }
         woke.push(group);
     }
+    let count = loaded.iter().flatten().count();
     out.dormant = Arc::new(
         plan.dormant
             .iter()

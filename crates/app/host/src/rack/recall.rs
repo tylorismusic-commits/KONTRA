@@ -50,7 +50,7 @@ impl Rack {
     pub fn recall(&mut self, part: usize, preset: &Preset, path: Option<&Path>) -> bool {
         // Every recall is newer than a snapshot's still being made: that
         // one never lands (a load moves the part's generation instead).
-        self.native.retain(|n| n.part != part);
+        self.cancel_native(part);
         // Values a snapshot does not save (e.g. `make_instr_persistent` view
         // state) keep the part's saved values: a native recall starts a fresh
         // engine from the base plan, so those must be carried with the
