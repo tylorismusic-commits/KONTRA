@@ -407,7 +407,13 @@ impl Snapshot {
         let level = |slot: usize| {
             let out = meters.parts.get(slot).copied().unwrap_or_default();
             let buses = meters.buses.get(slot).into_iter().flatten().copied();
-            std::iter::once(out).chain(buses).collect()
+            let fx = meters
+                .fx_meters
+                .get(slot)
+                .into_iter()
+                .flatten()
+                .map(|&v| [v, v]);
+            std::iter::once(out).chain(buses).chain(fx).collect()
         };
         let mut old: HashMap<(usize, u64), PartView> = std::mem::take(&mut self.parts)
             .into_iter()

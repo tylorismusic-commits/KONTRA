@@ -175,24 +175,45 @@ pub(super) fn widget(
             parallax: ["$CONTROL_PAR_PARALLAX_X", "$CONTROL_PAR_PARALLAX_Y"]
                 .map(|n| p.int(n).unwrap_or(0)),
         },
-        ControlKind::LevelMeter => ui::Kind::LevelMeter {
-            orientation: if p.int("$CONTROL_PAR_VERTICAL") == Some(1) {
-                ui::Orientation::Vertical
+        ControlKind::LevelMeter => {
+            let group = p.int("level_meter_group").unwrap_or(-1);
+            let fx_slot = p.int("level_meter_slot").unwrap_or(-1);
+            let generic = p.int("level_meter_generic").unwrap_or(-1);
+            // attach_level_meter(id, group, slot, channel, generic):
+            // - no effect slot: generic 0..15 is an instrument bus, which maps
+            //   to IR bus `generic + 1` (IR bus 0 is Main), and -1 is the
+            //   instrument master output (rendered from level[0]).
+            // - effect slot: -2 Main FX, -3 Insert FX, 0..15 bus FX; those read
+            //   the dense FX gain-reduction tail appended after the bus levels.
+            let bus = if group == -1 && fx_slot < 0 {
+                (0..=15)
+                    .contains(&generic)
+                    .then(|| generic.checked_add(1))
+                    .flatten()
+                    .and_then(|b| u8::try_from(b).ok())
+            } else if group == -1 && (0..8).contains(&fx_slot) {
+                let fx_index = match generic {
+                    -2 => Some(fx_slot as usize),
+                    -3 => Some(8 + fx_slot as usize),
+                    0..=15 => Some(16 + generic as usize * 8 + fx_slot as usize),
+                    _ => None,
+                };
+                fx_index
+                    .and_then(|i| kontra_protocol::BUSES.checked_add(i))
+                    .and_then(|b| u8::try_from(b).ok())
             } else {
-                ui::Orientation::Horizontal
-            },
-            channel: p.int("level_meter").and_then(|c| u8::try_from(c).ok()),
-            // attach_level_meter(id, group, slot, channel, generic): with no
-            // group, a generic of 0..15 is Kontakt's instrument bus, which maps
-            // to IR bus `generic + 1` (IR bus 0 is Main).
-            bus: (p.int("level_meter_group") == Some(-1))
-                .then(|| p.int("level_meter_generic"))
-                .flatten()
-                .filter(|&b| b >= 0)
-                .and_then(|b| b.checked_add(1))
-                .and_then(|b| u8::try_from(b).ok())
-                .filter(|&b| usize::from(b) < kontra_protocol::BUSES),
-        },
+                None
+            };
+            ui::Kind::LevelMeter {
+                orientation: if p.int("$CONTROL_PAR_VERTICAL") == Some(1) {
+                    ui::Orientation::Vertical
+                } else {
+                    ui::Orientation::Horizontal
+                },
+                channel: p.int("level_meter").and_then(|c| u8::try_from(c).ok()),
+                bus,
+            }
+        }
         ControlKind::FileSelector => ui::Kind::FileSelector {
             base_path: p.text("$CONTROL_PAR_BASEPATH").map(Into::into),
             files: ui::Files::of_type(p.int("$CONTROL_PAR_FILE_TYPE").unwrap_or(0)),

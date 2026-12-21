@@ -32,6 +32,61 @@ impl Engine {
             return false;
         };
         if let ir::KnobTarget::Slot(knob) = target {
+            if group >= 0 && slot < 0 {
+                // `set_engine_par($ENGINE_PAR_PHASE_INVERT / _LR_SWAP, v, g, -1, -1)`
+                // is a group-level polarity/swap control in Kontakt scripts.
+                // Drive the first Inverter slot on the group, or switch one on
+                // if the group has none.
+                if let Some(g) = usize::try_from(group)
+                    .ok()
+                    .and_then(|g| self.groups.get_mut(g))
+                {
+                    let on = y >= 0.5;
+                    let mut hit = false;
+                    for e in g.inserts.iter_mut().flatten() {
+                        if let ir::EffectKind::Invert { phase, swap } = &mut e.kind {
+                            match knob {
+                                ir::SlotKnob::Knob(0) => *phase = on,
+                                ir::SlotKnob::Knob(1) => *swap = on,
+                                _ => continue,
+                            }
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if !hit && matches!(knob, ir::SlotKnob::Knob(0 | 1)) {
+                        let at = g.inserts.iter().position(Option::is_none);
+                        let insert = match at {
+                            Some(i) => g.inserts.get_mut(i),
+                            None => {
+                                if g.inserts.len() < 64 {
+                                    g.inserts.push(None);
+                                    g.inserts.last_mut()
+                                } else {
+                                    None
+                                }
+                            }
+                        };
+                        if let Some(slot) = insert {
+                            *slot = Some(ir::Effect {
+                                kind: ir::EffectKind::Invert {
+                                    phase: matches!(knob, ir::SlotKnob::Knob(0)) && on,
+                                    swap: matches!(knob, ir::SlotKnob::Knob(1)) && on,
+                                },
+                                bypass: false,
+                                output: 1.0,
+                                dry: 0.0,
+                            });
+                            hit = true;
+                        }
+                    }
+                    if hit {
+                        self.refresh_all(None);
+                        return true;
+                    }
+                }
+                return false;
+            }
             return self.set_slot_knob(knob, y, group, slot, generic);
         }
         if let ir::KnobTarget::Impulse(knob) = target {

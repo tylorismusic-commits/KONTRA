@@ -425,6 +425,7 @@ fn midi_object_rescales_ticks_to_960_ppq_honors_export_area_idx_and_keeps_mf_get
         ],
         division: 480,
         tracks: 1,
+        track_ends: Vec::new(),
         area: Area {
             pos: (0, 960),
             ..Area::WHOLE

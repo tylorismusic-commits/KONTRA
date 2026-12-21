@@ -537,7 +537,7 @@ impl Store {
             Action::AttachLevelMeter => &[
                 (look.meter, int(3)),
                 (look.meter_group, int(1)),
-                (METER_SLOT_PAR, b),
+                (look.meter_slot, b),
                 (look.meter_generic, int(4)),
             ],
             Action::AttachZone => &[(look.wf_zone, a), (look.wf_flags, b)],
@@ -575,7 +575,7 @@ impl Store {
     ) -> Option<(i32, i32, i32, i32)> {
         let kind = self.stored_par(slot, n, look.meter)?;
         let group = self.stored_par(slot, n, look.meter_group).unwrap_or(-1);
-        let fx_slot = self.stored_par(slot, n, METER_SLOT_PAR).unwrap_or(0);
+        let fx_slot = self.stored_par(slot, n, look.meter_slot).unwrap_or(-1);
         let generic = self.stored_par(slot, n, look.meter_generic).unwrap_or(-1);
         Some((group, fx_slot, kind, generic))
     }
@@ -590,7 +590,6 @@ impl Store {
 const XY: u8 = 13;
 const HIDE_WHOLE_CONTROL: i32 = 16;
 const WF_TABLE: i32 = -0x4000_0000;
-const METER_SLOT_PAR: i32 = 0x4D45_5453;
 
 fn apply_write_law(law: Option<&ParLaw>, value: i32) -> Option<i32> {
     Some(match law.map(|l| l.write) {

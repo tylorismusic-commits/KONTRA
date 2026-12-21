@@ -269,6 +269,7 @@ const MAPPED: &[&str] = &[
     "table_steps_shown",
     "level_meter",
     "level_meter_group",
+    "level_meter_slot",
     "level_meter_generic",
     "wf_flags",
     "wf_cursor",

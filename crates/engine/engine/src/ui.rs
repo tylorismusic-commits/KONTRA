@@ -224,8 +224,23 @@ impl Engine {
         else {
             return 0;
         };
+        // attach_level_meter generic: -2 Main FX, -3 insert FX, 0..15 bus;
+        // group FX uses -1. The meter table keys Main as 0 and inserts as 1.
+        let mapped = if group >= 0 {
+            -1
+        } else {
+            match generic {
+                -2 => 0,
+                -3 => 1,
+                0..=15 => crate::params::BUS_OFFSET + generic,
+                _ => return 0,
+            }
+        };
+        if fx_slot < 0 {
+            return 0;
+        }
         self.behaviour
             .meters
-            .meter_value(group, fx_slot, kind, generic)
+            .meter_value(group, fx_slot, kind, mapped)
     }
 }

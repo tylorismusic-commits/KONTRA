@@ -247,17 +247,27 @@ impl MidiObject {
                 None => ends.push((e.track + track_by, to)),
             }
         }
+        // A track's EOT only needs a sentinel when it lies past the last real
+        // event (trailing silence / empty bars). ELE's MIDI player walks and
+        // rewrites every event in place, so an extra sentinel at a tick that
+        // already has the last note-off shifts its event table by one.
+        let mut sentinel_ends: Vec<(i32, i32)> = Vec::new();
         for track in 0..smf.tracks {
-            let end_tick = smf
+            let Some(&end_tick) = smf
                 .track_ends
                 .get(usize::try_from(track).unwrap_or(usize::MAX))
-                .copied()
-                .unwrap_or(0);
+            else {
+                continue;
+            };
             let end = to_kontakt(end_tick).and_then(offset).unwrap_or(0);
             let track = track + track_by;
-            match ends.iter_mut().find(|s| s.0 == track) {
-                Some(s) => s.1 = s.1.max(end),
-                None => ends.push((track, end)),
+            let last = ends.iter().find(|s| s.0 == track).map_or(i32::MIN, |s| s.1);
+            if end > last {
+                sentinel_ends.push((track, end));
+                match ends.iter_mut().find(|s| s.0 == track) {
+                    Some(s) => s.1 = s.1.max(end),
+                    None => ends.push((track, end)),
+                }
             }
         }
         let overlaps = |e: &Event| {
@@ -294,7 +304,7 @@ impl MidiObject {
         // each track's written end. KSP players stop walking on command 0 and
         // read their loop length from mf_get_last(), so this preserves trailing
         // silent beats/empty bars instead of looping after the last note-on.
-        for (track, end) in ends {
+        for (track, end) in sentinel_ends {
             let id = self.next_id;
             self.next_id += 1;
             self.events.push(Event {
@@ -519,6 +529,45 @@ pub(crate) use MidiObject as Object;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn end_of_track_at_last_event_adds_no_extra_event() {
+        let mut object = MidiObject::new();
+        let smf = Smf {
+            events: vec![
+                Event {
+                    track: 0,
+                    pos: 74400,
+                    command: 0x90,
+                    byte1: 36,
+                    byte2: 108,
+                    length: 200,
+                    ..Event::default()
+                },
+                Event {
+                    track: 0,
+                    pos: 74600,
+                    command: 0x90,
+                    byte1: 36,
+                    byte2: 0,
+                    length: 0,
+                    ..Event::default()
+                },
+            ],
+            division: 9600,
+            tracks: 1,
+            track_ends: vec![74600],
+            area: Area::WHOLE,
+        };
+        assert!(object.insert_file(smf, [0, 0, 0], Text::EMPTY));
+        assert_eq!(object.events.len(), 2, "no sentinel when EOT has no gap");
+        assert!(object.events.iter().all(|e| e.command != 0));
+        object.step(Move::Last, -1);
+        assert_eq!(
+            object.first_named(event::CURRENT).map(|e| e.pos),
+            Some(7460)
+        );
+    }
 
     #[test]
     fn a_loaded_midi_file_keeps_its_trailing_silence_as_end_marker() {

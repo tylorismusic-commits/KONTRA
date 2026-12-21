@@ -66,6 +66,12 @@ pub const BUSES: usize = 17;
 /// Stereo mixer channels in the rack console (`Ch 1`..`Ch 16`).
 pub const MIXER_CHANNELS: usize = 16;
 
+/// Dense FX gain-reduction meter cells per part: Main FX slots 0..=7,
+/// instrument Insert FX slots 0..=7, then 16 instrument buses × 8 slots.
+/// The values are linear amplitudes whose `meter::fraction` equals
+/// `-gain_reduction_db / 24`.
+pub const FX_METERS: usize = 16 + 16 * 8;
+
 /// Peak levels since the last publication, 0..1 (above 1 clips): the
 /// master's, each mixer channel's, each part's output's and each part's instrument buses'.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +81,8 @@ pub struct Meters {
     pub parts: [[f32; 2]; MAX_PARTS],
     /// Heap-allocated per-part bus peaks (`len == MAX_PARTS`) to keep stack frames small.
     pub buses: Box<[[[f32; 2]; BUSES]]>,
+    /// Per-part FX gain-reduction meters (`len == MAX_PARTS`).
+    pub fx_meters: Box<[[f32; FX_METERS]]>,
     /// Per-part 128-key bitmask of currently held MIDI notes (zero allocation).
     pub active_notes: [u128; MAX_PARTS],
     /// Per-part latest MIDI CC4 (foot/hi-hat pedal) value (`0..=127`).
@@ -88,6 +96,7 @@ impl Default for Meters {
             channels: [[0.0; 2]; MIXER_CHANNELS],
             parts: [[0.0; 2]; MAX_PARTS],
             buses: vec![[[0.0; 2]; BUSES]; MAX_PARTS].into_boxed_slice(),
+            fx_meters: vec![[0.0; FX_METERS]; MAX_PARTS].into_boxed_slice(),
             active_notes: [0; MAX_PARTS],
             cc4: [0; MAX_PARTS],
         }
@@ -102,6 +111,9 @@ impl Meters {
         self.parts.fill([0.0; 2]);
         for part_buses in &mut *self.buses {
             part_buses.fill([0.0; 2]);
+        }
+        for part_fx in &mut *self.fx_meters {
+            part_fx.fill(0.0);
         }
         self.active_notes.fill(0);
         self.cc4.fill(0);
@@ -616,6 +628,7 @@ pub struct MeterCells {
     parts: [[AtomicU32; 2]; MAX_PARTS],
     /// Heap-allocated per-part atomic bus cells (`len == MAX_PARTS`) to keep stack frames small.
     buses: Box<[[[AtomicU32; 2]; BUSES]]>,
+    fx_meters: Box<[[AtomicU32; FX_METERS]]>,
     active_notes_lo: [AtomicU64; MAX_PARTS],
     active_notes_hi: [AtomicU64; MAX_PARTS],
     cc4: [AtomicU32; MAX_PARTS],
@@ -626,11 +639,15 @@ impl Default for MeterCells {
         let buses: Vec<[[AtomicU32; 2]; BUSES]> = (0..MAX_PARTS)
             .map(|_| std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]))
             .collect();
+        let fx_meters: Vec<[AtomicU32; FX_METERS]> = (0..MAX_PARTS)
+            .map(|_| std::array::from_fn(|_| AtomicU32::new(0)))
+            .collect();
         Self {
             master: [AtomicU32::new(0), AtomicU32::new(0)],
             channels: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
             parts: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
             buses: buses.into_boxed_slice(),
+            fx_meters: fx_meters.into_boxed_slice(),
             active_notes_lo: std::array::from_fn(|_| AtomicU64::new(0)),
             active_notes_hi: std::array::from_fn(|_| AtomicU64::new(0)),
             cc4: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -647,6 +664,11 @@ impl MeterCells {
             .chain(self.parts.iter().zip(&m.parts))
             .chain(self.buses.iter().flatten().zip(m.buses.iter().flatten()));
         for (cells, levels) in pairs {
+            for (cell, level) in cells.iter().zip(levels) {
+                cell.fetch_max(level.max(0.0).to_bits(), Ordering::Relaxed);
+            }
+        }
+        for (cells, levels) in self.fx_meters.iter().zip(&*m.fx_meters) {
             for (cell, level) in cells.iter().zip(levels) {
                 cell.fetch_max(level.max(0.0).to_bits(), Ordering::Relaxed);
             }
@@ -686,11 +708,20 @@ impl MeterCells {
             .map(|c| c.load(Ordering::Relaxed).min(127) as u8);
         let buses: Vec<[[f32; 2]; BUSES]> =
             self.buses.iter().map(|b| b.each_ref().map(pair)).collect();
+        let fx_meters: Vec<[f32; FX_METERS]> = self
+            .fx_meters
+            .iter()
+            .map(|part| {
+                part.each_ref()
+                    .map(|c| f32::from_bits(c.swap(0, Ordering::Relaxed)))
+            })
+            .collect();
         Meters {
             master: pair(&self.master),
             channels: self.channels.each_ref().map(pair),
             parts: self.parts.each_ref().map(pair),
             buses: buses.into_boxed_slice(),
+            fx_meters: fx_meters.into_boxed_slice(),
             active_notes,
             cc4,
         }

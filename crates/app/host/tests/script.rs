@@ -630,6 +630,36 @@ fn a_script_bypass_flag_accepts_minus_one_from_abs_zero() {
     assert!((open - 0.5).abs() < 1e-3, "bypassed: {open}");
 }
 
+/// `set_engine_par($ENGINE_PAR_PHASE_INVERT, v, group, -1, -1)` is the
+/// group-level polarity switch scripts use (ELE's mixer POL buttons); it
+/// inverts the group's voices.
+#[test]
+fn group_level_phase_invert_flips_a_group_in_place() {
+    let mut store = Store::new(StoreConfig::DEFAULT).unwrap();
+    let zones = vec![zone(&mut store, 0.5, 0)];
+    let mut e = engine(
+        &store,
+        zones,
+        "on init
+            declare ui_button $pol
+        end on
+        on ui_control($pol)
+            set_engine_par($ENGINE_PAR_PHASE_INVERT, $pol, 0, -1, -1)
+        end on",
+    );
+    assert!((level(&mut e, &[on(60)]) - 0.5).abs() < 1e-3);
+    e.set_control(0, kontra_ksp::FIRST_UI_ID, 1);
+    let mut out = vec![[0.0; 2]; 512];
+    e.process(&mut out, &[off(60)]);
+    let flipped = level(&mut e, &[on(60)]);
+    assert!((flipped + 0.5).abs() < 1e-3, "phase flipped: {flipped}");
+    e.set_control(0, kontra_ksp::FIRST_UI_ID, 0);
+    let mut out = vec![[0.0; 2]; 512];
+    e.process(&mut out, &[off(60)]);
+    let back = level(&mut e, &[on(60)]);
+    assert!((back - 0.5).abs() < 1e-3, "phase restored: {back}");
+}
+
 /// A group waveshaper bypassed at load clips each voice once a script
 /// switches it on.
 #[test]

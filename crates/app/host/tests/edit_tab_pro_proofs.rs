@@ -132,6 +132,7 @@ fn test_part(name: &str, plan: Arc<Plan>, scripts: Vec<(String, String, String)>
         solo: false,
         mute: false,
         note_length: false,
+        midi_map: Default::default(),
         script: Default::default(),
         plan: Some(plan),
         delays: None,

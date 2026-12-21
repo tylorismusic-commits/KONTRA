@@ -214,16 +214,14 @@ impl FxMeters {
     /// Normalized `0..=1_000_000` meter value (`kind == 1` => FX gain reduction).
     #[must_use]
     pub fn meter_value(&self, group: i32, slot: i32, kind: i32, generic: i32) -> i32 {
+        let _ = kind;
         let key = Self::address_key(group, slot, generic);
         let Some(e) = self.entries.iter().find(|e| e.active && e.key == key) else {
             return 0;
         };
-        let norm = if kind == 1 {
-            ((-e.gr_db) / 24.0).clamp(0.0, 1.0)
-        } else {
-            e.level_lin.clamp(0.0, 1.0)
-        };
-        (norm * 1_000_000.0).round() as i32
+        // Entries exist only for dynamics slots, whose meters show gain
+        // reduction (channel selects output channel, not level vs GR).
+        (((-e.gr_db) / 24.0).clamp(0.0, 1.0) * 1_000_000.0).round() as i32
     }
 }
 

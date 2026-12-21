@@ -92,6 +92,7 @@ fn compile_ksp(src: &str) -> ScriptPlan {
     let look = LookPars {
         meter: sym_or("$CONTROL_PAR_METER_TYPE", -1001),
         meter_group: sym_or("$CONTROL_PAR_METER_GROUP", -1002),
+        meter_slot: -1006,
         meter_generic: sym_or("$CONTROL_PAR_METER_GENERIC", -1003),
         wf_zone: sym_or("$CONTROL_PAR_WF_ZONE", -1004),
         wf_flags: sym_or("$CONTROL_PAR_WF_FLAGS", -1005),
@@ -419,7 +420,7 @@ fn ui_level_meter_fx_gr_and_ui_wavetable_live_position() {
         on init
             declare ui_level_meter $gr_meter (0, 100)
             declare ui_wavetable $wt_view
-            attach_level_meter(get_ui_id($gr_meter), -1, 0, 1, 1)
+            attach_level_meter(get_ui_id($gr_meter), -1, 0, 1, $NI_LEVEL_METER_INSERT)
             attach_zone($wt_view, 0, 0)
         end on
         "#,

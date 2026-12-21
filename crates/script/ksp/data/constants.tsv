@@ -644,9 +644,9 @@ $UI_WF_PROP_TABLE_VAL	3
 # (conformance unit init_ref_group_only).
 $REF_GROUP_IDX	0
 # Kontakt 8.13 level meter targets, wavetable noise mod waveforms, and NKS style/type enums.
-$NI_LEVEL_METER_GROUP	0
-$NI_LEVEL_METER_INSERT	1
-$NI_LEVEL_METER_MAIN	2
+$NI_LEVEL_METER_GROUP	-1
+$NI_LEVEL_METER_INSERT	-3
+$NI_LEVEL_METER_MAIN	-2
 $NI_WT_MOD_WAVE_WHITE_NOISE	9
 $NI_WT_MOD_WAVE_PINK_NOISE	10
 $NI_WT_MOD_WAVE_RED_NOISE	11

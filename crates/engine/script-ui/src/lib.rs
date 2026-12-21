@@ -116,6 +116,7 @@ pub struct LookPars {
     pub steps_shown: i32,
     pub meter: i32,
     pub meter_group: i32,
+    pub meter_slot: i32,
     pub meter_generic: i32,
     pub picture: i32,
     pub picture_state: i32,

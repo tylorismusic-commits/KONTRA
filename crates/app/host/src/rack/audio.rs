@@ -1517,6 +1517,40 @@ impl RackAudio {
                     }
                 }
             }
+            if p.engine.has_scripts()
+                && let Some(fx) = self.meters.fx_meters.get_mut(n)
+            {
+                const KONTAKT_BUS_OFFSET: i32 = 1024;
+                // UI level meters apply Kontakt's -54..0 dB peak curve; encode
+                // a -24..0 dB gain-reduction value as its inverse amplitude.
+                let cell = |gr_db: f32| -> f32 {
+                    let norm = ((-gr_db) / 24.0).clamp(0.0, 1.0);
+                    if norm <= 0.0 {
+                        0.0
+                    } else {
+                        2.0f32.powf(9.0 * (norm - 1.0)).min(0.999)
+                    }
+                };
+                for slot in 0..8 {
+                    if let Some(v) = fx.get_mut(slot) {
+                        *v = cell(p.engine.fx_gain_reduction_db(-1, slot as i32, 0));
+                    }
+                    if let Some(v) = fx.get_mut(8 + slot) {
+                        *v = cell(p.engine.fx_gain_reduction_db(-1, slot as i32, 1));
+                    }
+                }
+                for bus in 0..16 {
+                    for slot in 0..8 {
+                        if let Some(v) = fx.get_mut(16 + bus * 8 + slot) {
+                            *v = cell(p.engine.fx_gain_reduction_db(
+                                -1,
+                                slot as i32,
+                                KONTAKT_BUS_OFFSET + bus as i32,
+                            ));
+                        }
+                    }
+                }
+            }
             let Some(peak) = self.meters.parts.get_mut(n) else {
                 continue;
             };

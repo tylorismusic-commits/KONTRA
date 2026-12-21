@@ -58,7 +58,7 @@ impl Looks for Engine {
 /// a script that names one shares its id (`move_control` sets the
 /// `$CONTROL_PAR_GRID_X`/`_Y` cells); the table's shown steps have no
 /// constant, so always get their own.
-pub const LOOK: [&str; 37] = [
+pub const LOOK: [&str; 38] = [
     "$CONTROL_PAR_TEXT",
     "$CONTROL_PAR_LABEL",
     "$CONTROL_PAR_HELP",
@@ -78,6 +78,7 @@ pub const LOOK: [&str; 37] = [
     "table_steps_shown",
     "level_meter",
     "level_meter_group",
+    "level_meter_slot",
     "level_meter_generic",
     "wf_flags",
     "wf_cursor",

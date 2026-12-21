@@ -67,6 +67,7 @@ impl Engine {
         }
         match found.map(|(p, s)| (p, s.holder(p))) {
             Some(_) if usize::try_from(group).is_ok_and(|g| g >= self.groups.len()) => true,
+            Some((EnginePar::Knob(_), H::Slot)) if group >= 0 && slot < 0 => false,
             Some((_, H::Slot)) => !matches!(self.slot_mut(group, slot, generic), Some(Some(_))),
             Some((_, H::SlotKind)) => self.slot_mut(group, slot, generic).is_none(),
             Some((_, h @ (H::Lfo | H::Route | H::Mod))) => self

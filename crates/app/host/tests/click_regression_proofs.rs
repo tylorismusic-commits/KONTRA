@@ -131,6 +131,7 @@ fn part(name: &str) -> Part {
         solo: false,
         mute: false,
         note_length: false,
+        midi_map: Default::default(),
         script: Default::default(),
         plan: None,
         delays: None,
