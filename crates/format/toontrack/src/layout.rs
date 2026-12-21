@@ -935,6 +935,7 @@ fn parse_legacy_v2(
         legacy_v2: true,
         ..KitLayout::default()
     };
+    let mut rects: Vec<(i64, i64, i64, i64)> = Vec::new();
     for line in legacy_text(bytes).lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if !line.starts_with('"') {
@@ -998,6 +999,9 @@ fn parse_legacy_v2(
             crop_small_image: None,
             arts: Vec::new(),
         };
+        let x0 = x + origin_x;
+        let y0 = y + origin_y + lift;
+        rects.push((x0, y0, x0 + i64::from(w), y0 + frame_h as i64));
         layout.positions.push(LayoutPosition {
             name: name.to_owned(),
             index: i32::try_from(layout.positions.len()).unwrap_or(0),
@@ -1015,6 +1019,33 @@ fn parse_legacy_v2(
             opacity: 100,
             drums: vec![drum],
         });
+    }
+    // Some flat packs draw the hi-hat overlapping a rack tom but give the
+    // hi-hat a cymbal z value, which puts the tom in front of it (Pop Punk).
+    // Where their frames overlap, the hi-hat is physically in front.
+    let promote: Vec<(usize, i32)> = layout
+        .positions
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.kind.eq_ignore_ascii_case("Hihat"))
+        .filter_map(|(hi, hats)| {
+            let (hx0, hy0, hx1, hy1) = *rects.get(hi)?;
+            let top_tom = layout
+                .positions
+                .iter()
+                .zip(&rects)
+                .filter(|(p, _)| p.kind == "Tom" && p.background_z >= hats.background_z)
+                .filter(|(_, r)| {
+                    let (x0, y0, x1, y1) = **r;
+                    x0 < hx1 && x1 > hx0 && y0 < hy1 && y1 > hy0
+                })
+                .map(|(p, _)| p.background_z)
+                .max()?;
+            Some((hi, top_tom.saturating_add(1)))
+        })
+        .collect();
+    for (i, z) in promote {
+        layout.positions[i].background_z = z;
     }
     (!layout.positions.is_empty()).then_some(layout)
 }
@@ -1308,6 +1339,41 @@ mod tests {
             gfx.resolve("Kick", 2, Some("Kick")),
             Some("GraphicsV2/Kick.png")
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn flat_layout_puts_overlapping_hihat_in_front_of_rack_tom() {
+        fn png(width: u32, height: u32) -> Vec<u8> {
+            let mut out = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut out, width, height);
+                enc.set_color(png::ColorType::Rgb);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut w = enc.write_header().unwrap();
+                let pixels = vec![255u8; (width * height * 3) as usize];
+                w.write_image_data(&pixels).unwrap();
+            }
+            out
+        }
+        let dir =
+            std::env::temp_dir().join(format!("kontra-tt-layout-hats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("GraphicsV2")).unwrap();
+        std::fs::write(dir.join("GraphicsV2/Background.png"), png(40, 30)).unwrap();
+        // 10x90 hi-hat strip = 9 frames of 10x10; tom is 10x10.
+        std::fs::write(dir.join("GraphicsV2/Hats.png"), png(10, 90)).unwrap();
+        std::fs::write(dir.join("GraphicsV2/Tom1.png"), png(10, 10)).unwrap();
+        std::fs::write(
+            dir.join("GraphicsV2/KitLayout"),
+            "# EZX2\n\n\"Hats\" 5 5 500 1 1\n\"Tom1\" 8 5 0 1 1\n",
+        )
+        .unwrap();
+        let layout = read_layout(&dir).unwrap();
+        let hats = layout.positions.iter().find(|p| p.name == "Hats").unwrap();
+        let tom = layout.positions.iter().find(|p| p.name == "Tom1").unwrap();
+        assert_eq!(tom.background_z, 1000);
+        assert_eq!(hats.background_z, 1001);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
