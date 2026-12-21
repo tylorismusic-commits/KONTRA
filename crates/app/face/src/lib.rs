@@ -922,23 +922,41 @@ type Built = (
     HashMap<usize, NksControlMeta>,
 );
 
-/// Effective Z-layer of widget `i`: an ancestor panel's explicit `Z_LAYER`
-/// overrides its descendants (measured in Kontakt 8, `host/tests/ui.rs`).
+/// Effective Z-layer of widget `i`: each ancestor panel's explicit `Z_LAYER`
+/// and the widget's own layer compete lexicographically from the outermost
+/// panel inward, so a front/back panel moves its whole subtree while a child
+/// keeps its relative layer inside that panel (ELE's channel-select button is
+/// back-layer under its foreground mute/solo/polarity buttons).
 fn effective_z(tree_z: &[(Option<ui::WidgetRef>, i32)], own_layer: &[bool], i: usize) -> i32 {
-    let Some(&(mut at, mut eff_z)) = tree_z.get(i) else {
+    let Some(&(_, z)) = tree_z.get(i) else {
         return 0;
     };
-    for _ in 0..tree_z.len() {
-        let Some(&(parent, z)) = at.and_then(|p| tree_z.get(p.0)) else {
+    let mut chain = Vec::new();
+    let mut at = Some(i);
+    while let Some(n) = at {
+        chain.push(n);
+        at = tree_z
+            .get(n)
+            .and_then(|&(parent, _)| parent)
+            .map(|p| p.0);
+        if chain.len() > tree_z.len() {
             break;
-        };
-        // A panel's explicit layer groups its descendants, but the default
-        // layer 0 (present on every .nckp panel) must not flatten a child's
-        // own non-zero layer (ELE's snare sits on layer 1 over layer-0 toms).
-        if z != 0 && at.is_some_and(|p| own_layer.get(p.0) == Some(&true)) {
-            eff_z = z;
         }
-        at = parent;
+    }
+    let mut eff_z = 0i32;
+    for (level, &n) in chain.iter().rev().enumerate() {
+        let layer = if n == i {
+            z
+        } else if own_layer.get(n).copied().unwrap_or(false) {
+            tree_z.get(n).map_or(0, |&(_, panel_z)| panel_z)
+        } else {
+            0
+        };
+        // Root-level panels are most significant; deeper panels refine the
+        // order within their parent. 8^8 keeps z in -1..=2 comfortably inside
+        // i32 while covering all practical panel depths.
+        let weight = 8i32.saturating_pow(8usize.saturating_sub(level.min(8)) as u32);
+        eff_z = eff_z.saturating_add(layer.saturating_mul(weight));
     }
     eff_z
 }
@@ -1415,14 +1433,22 @@ mod tests {
             .iter()
             .position(|w| w.name == "$b")
             .unwrap();
-        assert_eq!(live.tree.widgets[idx].z, 1);
+        let panel_z = live
+            .tree
+            .widgets
+            .iter()
+            .find(|w| w.name == "$p")
+            .unwrap()
+            .z;
+        assert!(panel_z > 0);
+        assert_eq!(live.tree.widgets[idx].z, panel_z);
 
         // User clicks $b: only its value changes (hierarchy_changed == false).
         engine.set_value(b, 1);
         let changes = live.refresh(&face, 0, &engine, &|_| None);
         assert!(changes.widgets.contains(&ui::WidgetRef(idx)));
         assert_eq!(
-            live.tree.widgets[idx].z, 1,
+            live.tree.widgets[idx].z, panel_z,
             "child inside z-layered panel must retain panel z on value refresh"
         );
     }

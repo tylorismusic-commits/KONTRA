@@ -585,7 +585,7 @@ fn live_refresh_updates_dynamic_parent_panel_z_layer_and_stores_nks_metadata() {
         .position(|w| w.name == "$b")
         .unwrap();
     assert_eq!(live.tree.widgets[b_idx].parent, Some(ui::WidgetRef(p1_idx)));
-    assert_eq!(live.tree.widgets[b_idx].z, 1);
+    assert_eq!(live.tree.widgets[b_idx].z, live.tree.widgets[p1_idx].z);
     assert!(
         live.nks_metadata(ui::WidgetRef(b_idx))
             .iter()
@@ -606,7 +606,7 @@ fn live_refresh_updates_dynamic_parent_panel_z_layer_and_stores_nks_metadata() {
         "Live::refresh must dynamically reparent $b to $p2"
     );
     assert_eq!(
-        live.tree.widgets[b_idx].z, 5,
+        live.tree.widgets[b_idx].z, live.tree.widgets[p2_idx].z,
         "Live::refresh must re-apply $CONTROL_PAR_Z_LAYER inheritance from $p2"
     );
 }

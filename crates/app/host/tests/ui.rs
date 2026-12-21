@@ -1224,6 +1224,59 @@ fn a_click_on_overlapping_controls_reaches_the_one_kontakt_picked() {
     }
 }
 
+/// A front-layer panel lifts its whole subtree over page controls while
+/// retaining the relative layers of its children: ELE's channel-select
+/// button (layer 0) stays behind its foreground mute/solo/polarity buttons.
+#[test]
+fn a_panel_z_layer_keeps_its_childrens_relative_order() {
+    let src = "on init
+        declare ui_panel $background
+        move_control_px($background, 10, 10)
+        declare ui_button $outside
+        move_control_px($outside, 10, 10)
+        set_control_par(get_ui_id($outside), $CONTROL_PAR_PARENT_PANEL, get_ui_id($background))
+        set_control_par(get_ui_id($outside), $CONTROL_PAR_WIDTH, 100)
+        set_control_par(get_ui_id($outside), $CONTROL_PAR_HEIGHT, 40)
+
+        declare ui_panel $foreground
+        set_control_par(get_ui_id($foreground), $CONTROL_PAR_Z_LAYER, 1)
+        move_control_px($foreground, 0, 0)
+
+        declare ui_panel $inner
+        set_control_par(get_ui_id($inner), $CONTROL_PAR_PARENT_PANEL, get_ui_id($foreground))
+
+        declare ui_button $select
+        move_control_px($select, 0, 0)
+        set_control_par(get_ui_id($select), $CONTROL_PAR_PARENT_PANEL, get_ui_id($inner))
+        set_control_par(get_ui_id($select), $CONTROL_PAR_WIDTH, 100)
+        set_control_par(get_ui_id($select), $CONTROL_PAR_HEIGHT, 40)
+        set_control_par(get_ui_id($select), $CONTROL_PAR_Z_LAYER, -1)
+
+        declare ui_button $mute
+        move_control_px($mute, 0, 0)
+        set_control_par(get_ui_id($mute), $CONTROL_PAR_PARENT_PANEL, get_ui_id($inner))
+        set_control_par(get_ui_id($mute), $CONTROL_PAR_WIDTH, 100)
+        set_control_par(get_ui_id($mute), $CONTROL_PAR_HEIGHT, 40)
+        set_control_par(get_ui_id($mute), $CONTROL_PAR_Z_LAYER, 0)
+    end on";
+    let ui = tree(src);
+    let at = |name: &str| {
+        ui.widgets
+            .iter()
+            .position(|w| w.name == name)
+            .unwrap()
+    };
+    let order = ui.draw_order(ui::PageRef(0));
+    let pos = |n: usize| order.iter().position(|w| w.0 == n).unwrap();
+    let outside = at("$outside");
+    let select = at("$select");
+    let mute = at("$mute");
+    assert!(
+        pos(outside) < pos(select) && pos(select) < pos(mute),
+        "foreground panel lifts its children over the background and keeps select behind mute: {order:?}"
+    );
+}
+
 /// Deviant Drums Free: page panels start visible, and the later Drum View
 /// panel's full-page kit art covers earlier panels' controls (including the
 /// knob panel its DRUM VIEW callback leaves shown). Navigation callbacks then

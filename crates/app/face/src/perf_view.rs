@@ -158,7 +158,9 @@ fn control(name: String, kind: ControlKind, v: &Json, parent: Option<&str>) -> V
         }
     }
     if let Some(z) = int(common.at("zLayer")) {
-        set("Z_LAYER", z);
+        // GUI Designer stores the three layers as 0/1/2; KSP exposes them as
+        // -1 (back), 0 (default), 1 (front).
+        set("Z_LAYER", z - 1);
     }
     let mut hide = 0;
     if common.at("show") == false {
@@ -359,6 +361,28 @@ mod tests {
                 .contains(&("$CONTROL_PAR_TEXT".into(), String::new()))
         );
         assert_eq!(view.skipped, ["odd: control type 42"]);
+    }
+
+    #[test]
+    fn maps_designer_z_layers_to_ksp_layers() {
+        let view = parse(
+            br#"{"value":{"performanceView":{"controls":[
+              {"index":1,"value":{"common":{"id":"back","zLayer":0}}},
+              {"index":2,"value":{"common":{"id":"mid","zLayer":1}}},
+              {"index":3,"value":{"common":{"id":"front","zLayer":2}}}
+            ]}}}"#,
+        )
+        .unwrap();
+        let z = |name: &str| {
+            view.controls
+                .iter()
+                .find(|c| c.name == name)
+                .and_then(|c| c.ints.iter().find(|(k, _)| k == "$CONTROL_PAR_Z_LAYER"))
+                .map(|&(_, z)| z)
+        };
+        assert_eq!(z("$back"), Some(-1));
+        assert_eq!(z("$mid"), Some(0));
+        assert_eq!(z("$front"), Some(1));
     }
 
     #[test]

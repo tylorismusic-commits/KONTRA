@@ -566,21 +566,21 @@ impl Engine {
         let (rate, len) = (self.rate, main_span.len());
         self.behaviour
             .meters
-            .update_slice(-1, 1, &self.plan.inserts, main_span, rate);
+            .update_slice(-1, 1, &self.rack.slots, main_span, rate);
         self.behaviour
             .meters
-            .update_slice(-1, 0, &self.plan.main, main_span, rate);
+            .update_slice(-1, 0, &self.main.slots, main_span, rate);
         for (bi, bus) in self.buses.iter().enumerate() {
             let generic = if bi == 0 {
                 -1
             } else {
                 crate::params::BUS_OFFSET + bi as i32 - 1
             };
-            if let Some(pb) = self.plan.buses.get(bi) {
+            if bi < self.plan.buses.len() {
                 self.behaviour.meters.update_slice(
                     -1,
                     generic,
-                    &pb.inserts,
+                    &bus.rack.slots,
                     bus.mix.get(..len).unwrap_or(main_span),
                     rate,
                 );
@@ -748,6 +748,72 @@ mod tests {
     use super::*;
     use kontra_plan::Plan;
     use kontra_racks::bus::BusState;
+
+    #[test]
+    fn fx_meters_follow_runtime_rack_bypass() {
+        use crate::Engine;
+        use crate::regression_common::{RATE, on, zone};
+        use kontra_stream::{Store, StoreConfig};
+
+        let comp = || {
+            Some(ir::Effect {
+                kind: ir::EffectKind::Compressor(ir::Compressor {
+                    threshold_db: -24.0,
+                    ratio: 8.0,
+                    knee_db: 0.0,
+                    attack_ms: 1.0,
+                    release_ms: 50.0,
+                    makeup_db: 0.0,
+                    makeup_slope: 0.0,
+                    link: true,
+                    link_mode: ir::CompLinkMode::StereoMax,
+                    mix: 1.0,
+                    sidechain_hz: None,
+                    sidechain_bus: None,
+                    detector: ir::Detector::Input,
+                }),
+                bypass: false,
+                output: 1.0,
+                dry: 0.0,
+            })
+        };
+        let mut store = Store::new(StoreConfig::DEFAULT).unwrap();
+        let mut plan = Plan::new(vec![zone(&mut store, 0.9)], 8);
+        plan.groups[0].bus = 1;
+        plan.inserts = vec![comp()];
+        plan.main = vec![comp()];
+        plan.buses[0].inserts = vec![comp()];
+        let mut extra = plan.buses[0].clone();
+        extra.name = "Kick".into();
+        plan.buses.push(extra);
+        let mut engine = Engine::new(Arc::new(plan), store.client(), RATE);
+        let mut out = vec![[0.0f32; 2]; 256];
+        engine.process(&mut out, &[on(60, 1.0)]);
+        let bus_generic = crate::params::BUS_OFFSET;
+        let keys = [(-1, 1, "inserts"), (-1, 0, "main"), (-1, bus_generic, "bus")];
+        for (group, generic, name) in keys {
+            assert!(
+                engine.fx_gain_reduction_db(group, 0, generic) < -1.0,
+                "{name} compressor should report gain reduction"
+            );
+        }
+        // Scripts bypass slots in the live racks; the plan copies stay active.
+        for slot in [
+            engine.rack.slots[0].as_mut().unwrap(),
+            engine.main.slots[0].as_mut().unwrap(),
+            engine.buses[1].rack.slots[0].as_mut().unwrap(),
+        ] {
+            slot.bypass = true;
+        }
+        engine.process(&mut out, &[]);
+        for (group, generic, name) in keys {
+            assert_eq!(
+                engine.fx_gain_reduction_db(group, 0, generic),
+                0.0,
+                "{name} GR meter must clear when its live slot is bypassed"
+            );
+        }
+    }
 
     #[test]
     fn bypassed_latency_bus_with_audio_mix_is_marked_dirty() {
