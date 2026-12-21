@@ -824,6 +824,95 @@ fn legacy_kind(name: &str) -> String {
     }
 }
 
+/// Whether the flat `GraphicsV2/Background.png` shows a bright stand
+/// wingnut just above several cymbal sprites. EZDrummer 2 packs differ: in
+/// Pop Punk the background wingnut protrudes 9–18 px above the cymbal frame,
+/// so the felted cymbals need lifting to cover it; in Hard Rock the background
+/// wingnut is already at the frame top and lifting cymbals would leave them
+/// floating above their stands.
+fn flat_background_needs_cymbal_lift(
+    lib_dir: &Path,
+    bytes: &[u8],
+    v3_kinds: &HashMap<String, String>,
+    origin_y: i64,
+) -> bool {
+    let Some(bg) = read_asset_bytes(lib_dir, "GraphicsV2/Background.png") else {
+        return false;
+    };
+    let Some((bw, bh, rgba)) = decode_png_rgba(&bg) else {
+        return false;
+    };
+    let (bw, bh) = (bw as usize, bh as usize);
+    let origin_x = background_content_bbox(lib_dir)
+        .map(|(x0, ..)| i64::from(x0))
+        .unwrap_or(0);
+    let mut hits = 0usize;
+    for line in legacy_text(bytes).lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if !line.starts_with('"') {
+            continue;
+        }
+        let Some(end) = line.get(1..).and_then(|l| l.find('"')) else {
+            continue;
+        };
+        let name = &line[1..1 + end];
+        let rest = line.get(2 + end..).unwrap_or("").trim();
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        if tokens.len() < 5 {
+            continue;
+        }
+        let Some(Ok(x)) = tokens.first().map(|t| t.parse::<i64>()) else {
+            continue;
+        };
+        let Some(Ok(y)) = tokens.get(1).map(|t| t.parse::<i64>()) else {
+            continue;
+        };
+        let kind = v3_kinds
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| legacy_kind(name));
+        if !matches!(kind.as_str(), "Cymbal" | "Hihat") {
+            continue;
+        }
+        let rel = format!("GraphicsV2/{name}.png");
+        let Some((w, h)) = read_png_size(lib_dir, &rel) else {
+            continue;
+        };
+        let frames = animation_frames(&kind, w, h).max(1);
+        if !has_top_stem(lib_dir, &rel, h, frames) {
+            continue;
+        }
+        let raw_top = y + origin_y;
+        // The cymbal sprite is drawn at x + origin_x; its centre in the full
+        // background is x + origin_x + width/2.
+        let center = x + origin_x + i64::from(w / 2);
+        let from = raw_top.saturating_sub(18).max(0) as usize;
+        let to = raw_top.saturating_sub(9).max(0) as usize;
+        let mut found = false;
+        'rows: for yy in from..=to.min(bh.saturating_sub(1)) {
+            let x0 = (center - 8).max(0) as usize;
+            let x1 = (center + 8).min(bw as i64 - 1).max(0) as usize;
+            for xx in x0..=x1 {
+                let i = (yy * bw + xx) * 4;
+                let (r, g, b) = (rgba[i], rgba[i + 1], rgba[i + 2]);
+                let sum = u16::from(r) + u16::from(g) + u16::from(b);
+                let spread = r.max(g).max(b) - r.min(g).min(b);
+                if sum > 330 && spread < 70 {
+                    found = true;
+                    break 'rows;
+                }
+            }
+        }
+        if found {
+            hits += 1;
+            if hits >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Converts EZDrummer 2's flat layout lines into the `KitLayout` model.
 ///
 /// Each position line is `"Name" x y z hit_x hit_y [AnimOnTop] [SelectionOnTop]`
@@ -841,6 +930,7 @@ fn parse_legacy_v2(
         .map_or((0i64, 0i64), |(x0, y0, _, _)| {
             (i64::from(x0), i64::from(y0))
         });
+    let lift_cymbals = flat_background_needs_cymbal_lift(lib_dir, bytes, v3_kinds, origin_y);
     let mut layout = KitLayout {
         legacy_v2: true,
         ..KitLayout::default()
@@ -876,10 +966,12 @@ fn parse_legacy_v2(
         };
         let frames = animation_frames(&kind, w, h).max(1);
         let frame_h = u64::from(h / frames).max(1);
-        // EZX2's cymbals with a built-in top felt/nut sit 15 px too low
-        // against the stand's wingnut in GraphicsV2/Background.png; lift
-        // those only, leaving a china (wide top row, no felt/nut) in place.
-        let lift = if matches!(kind.as_str(), "Cymbal" | "Hihat")
+        // When the pack's background wingnut protrudes above the cymbal
+        // frames (Pop Punk), lift cymbals with a built-in top felt/nut so it
+        // covers the wingnut; packs whose artwork is already aligned (Hard
+        // Rock) stay put. A china with a wide top row has no top stem anyway.
+        let lift = if lift_cymbals
+            && matches!(kind.as_str(), "Cymbal" | "Hihat")
             && has_top_stem(lib_dir, &rel, h, frames)
         {
             -24i64
