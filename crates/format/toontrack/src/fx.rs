@@ -1163,6 +1163,123 @@ fn external_effect(
                 Some("Toontrack filter approximated".to_owned()),
             )
         }
+        "TA_AMSRMX16NONLIN" | "TA_REVPLATE" | "TA_REVROOM" => {
+            let seconds = if id == "TA_AMSRMX16NONLIN" {
+                p("decay", 2.0).clamp(0.1, 10.0)
+            } else if id == "TA_REVPLATE" {
+                (0.4 + p("time", 0.5) * 3.6).clamp(0.2, 6.0)
+            } else {
+                (0.3 + p("time", 0.5) * 2.5).clamp(0.2, 5.0)
+            };
+            let high_cut_hz = if id == "TA_AMSRMX16NONLIN" {
+                (18_000.0 * 2.0f32.powf(p("high", 0.0) / 6.0)).clamp(800.0, 20_000.0)
+            } else if id == "TA_REVROOM" {
+                p("damping", 1500.0).clamp(500.0, 12_000.0)
+            } else {
+                (6000.0 + p("colour", 0.25).clamp(0.0, 4.0) * 3500.0).clamp(1500.0, 18_000.0)
+            };
+            let r = ir::Reverb {
+                seconds,
+                size: (p("size", 50.0) / 100.0).clamp(0.1, 1.0),
+                network: None,
+                damping: if id == "TA_REVROOM" { 0.7 } else { 0.35 },
+                diffusion: (p("diffusion", 50.0) / 100.0).clamp(0.1, 1.0),
+                predelay_ms: p("predelay", 0.0) * 1000.0,
+                high_cut_hz,
+                low_shelf_db: 0.0,
+                stereo: 1.0,
+                modulation_ms: 0.0,
+                modulation_hz: 0.0,
+            };
+            let dry = if id == "TA_AMSRMX16NONLIN" {
+                db_to_gain(p("dry", -40.0))
+            } else {
+                0.0
+            };
+            let wet = if id == "TA_AMSRMX16NONLIN" {
+                db_to_gain(p("wet", -12.0)) * db_to_gain(p("level", 0.0))
+            } else {
+                1.0
+            };
+            Some((
+                ir::Effect {
+                    kind: ir::EffectKind::Reverb(r),
+                    bypass,
+                    output: wet,
+                    dry,
+                },
+                Some(format!("Toontrack {id} approximated as reverb")),
+            ))
+        }
+        "TA_MASTERLIMITERTHRESHOLD" => {
+            let threshold = p("threshold", -0.5);
+            make(
+                ir::EffectKind::Limiter(ir::Limiter {
+                    input_db: 0.0,
+                    ceiling_db: threshold,
+                    release_ms: p("release", 0.1) * 1000.0,
+                    knee_db: p("knee", 0.0),
+                    attack_ms: p("attack", 0.1) * 1000.0,
+                    smooth_ms: 0.0,
+                    slow: 0.0,
+                    lookahead_ms: 0.0,
+                    clip: false,
+                }),
+                db_to_gain(p("Level", 0.0)),
+                Some("Toontrack master limiter approximated".to_owned()),
+            )
+        }
+        "TA_1176" => {
+            let ratio = match p("ratio", 3.0).round() as i32 {
+                4 => 4.0,
+                8 => 8.0,
+                12 => 12.0,
+                20 => 20.0,
+                _ => 3.0,
+            };
+            let c = ir::Compressor {
+                threshold_db: p("input", -10.0).clamp(-60.0, 6.0),
+                ratio,
+                knee_db: 0.0,
+                attack_ms: (p("attack", 3.0) * 2.0 + 0.1).clamp(0.05, 50.0),
+                release_ms: (p("release", 3.0) * 100.0 + 40.0).clamp(20.0, 2000.0),
+                makeup_db: p("output", 0.0),
+                makeup_slope: 0.0,
+                mix: (p("mix", 100.0) / 100.0).clamp(0.0, 1.0),
+                link: true,
+                link_mode: ir::CompLinkMode::StereoMax,
+                detector: ir::Detector::Input,
+                sidechain_hz: None,
+                sidechain_bus: None,
+            };
+            make(
+                ir::EffectKind::Compressor(c),
+                1.0,
+                Some("Toontrack 1176 approximated".to_owned()),
+            )
+        }
+        "TA_TOONTRACK_COMPRMS" => {
+            let c = ir::Compressor {
+                threshold_db: p("mid_threshold", -10.0).clamp(-60.0, 6.0),
+                ratio: p("mid_ratio", 2.0).max(1.0),
+                knee_db: 0.0,
+                attack_ms: p("mid_attack", 0.01) * 1000.0,
+                release_ms: p("mid_release", 0.1) * 1000.0,
+                makeup_db: p("mid_makeup", 0.0) + p("side_makeup", 0.0),
+                makeup_slope: 0.0,
+                mix: (p("parallel", 100.0) / 100.0).clamp(0.0, 1.0),
+                link: true,
+                link_mode: ir::CompLinkMode::StereoMax,
+                detector: ir::Detector::Input,
+                sidechain_hz: None,
+                sidechain_bus: None,
+            };
+            make(
+                ir::EffectKind::Compressor(c),
+                db_to_gain(p("level", 0.0)),
+                Some("Toontrack stereo compressor approximated".to_owned()),
+            )
+        }
         "TA_EQ84" => {
             let mut bands = Vec::new();
             if p("low-gain", 0.0).abs() >= 0.01 {

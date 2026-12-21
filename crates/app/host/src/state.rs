@@ -153,6 +153,9 @@ pub struct SavedPart {
     /// Play only for the MIDI note length (force a click-free 0 release).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_length: bool,
+    /// Incoming MIDI note remap (`source -> target`) for this part.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_map: BTreeMap<u8, u8>,
     /// Sound-tab envelope and filter/EQ edits made by the player.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sound_edits: Vec<SavedSoundEdit>,
@@ -200,6 +203,7 @@ impl SavedPart {
             preset: None,
             modified: false,
             note_length: false,
+            key_map: BTreeMap::new(),
             sound_edits: Vec::new(),
             editor_ops: Vec::new(),
             direct_controls: Vec::new(),
@@ -491,6 +495,7 @@ impl Rack {
                     load_overrides: p.load_overrides.clone(),
                     modified: p.modified,
                     note_length: p.note_length,
+                    key_map: p.midi_map.clone(),
                     sound_edits: p.editor_state.sound_edits.clone(),
                     editor_ops: p.editor_state.history.active_ops(),
                     direct_controls: p.editor_state.direct_controls.clone(),
@@ -636,6 +641,10 @@ impl Rack {
         );
         self.set_solo_mute(p.part, p.solo, p.mute);
         self.set_note_length(p.part, p.note_length);
+        self.clear_midi_remap(p.part);
+        for (&from, &to) in &p.key_map {
+            self.set_midi_remap(p.part, from, to);
+        }
         if let Some(delays) = p.delays.clone() {
             self.set_delays(p.part, delays);
         }

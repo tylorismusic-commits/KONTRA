@@ -696,25 +696,63 @@ fn background_content_bbox(lib_dir: &Path) -> Option<(u32, u32, u32, u32)> {
     let mut reader = decoder.read_info().ok()?;
     let (color, _) = reader.output_color_type();
     let channels = color.samples();
-    let (mut min_x, mut min_y) = (u32::MAX, u32::MAX);
-    let (mut max_x, mut max_y) = (0, 0);
+    let mut rows: Vec<u32> = Vec::new();
+    let mut cols: Vec<u32> = Vec::new();
+    let mut width = 0usize;
     let mut y = 0u32;
     loop {
         let Ok(Some(row)) = reader.next_row() else {
             break;
         };
+        if cols.is_empty() {
+            width = row.data().len() / channels;
+            cols.resize(width, 0);
+        }
+        let mut count = 0u32;
         for (x, pixel) in row.data().chunks_exact(channels).enumerate() {
             if pixel.iter().any(|&v| v > 0) {
-                let x = u32::try_from(x).ok()?;
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
+                count = count.saturating_add(1);
+                if let Some(c) = cols.get_mut(x) {
+                    *c = c.saturating_add(1);
+                }
             }
         }
+        rows.push(count);
         y = y.saturating_add(1);
     }
-    (min_x != u32::MAX).then_some((min_x, min_y, max_x, max_y))
+    if rows.is_empty() || width == 0 {
+        return None;
+    }
+    // A few EZX2 backgrounds carry a thin unrelated artifact band at the
+    // canvas edge (e.g. Hard Rock's top 5 rows above a black gap). The layout
+    // coordinates anchor to the main photo rectangle, so pick the longest
+    // contiguous run of rows/columns with meaningful content.
+    let run = |counts: &[u32], threshold: u32| -> Option<(usize, usize)> {
+        let (mut best, mut start) = ((0usize, 0usize), None);
+        for (i, &c) in counts.iter().enumerate() {
+            if c >= threshold {
+                if start.is_none() {
+                    start = Some(i);
+                }
+                if let Some(s) = start
+                    && i + 1 - s > best.1.saturating_sub(best.0)
+                {
+                    best = (s, i + 1);
+                }
+            } else {
+                start = None;
+            }
+        }
+        (best.1 > best.0).then_some(best)
+    };
+    let (y0, y1) = run(&rows, (width as u32 / 20).max(1))?;
+    let (x0, x1) = run(&cols, (rows.len() as u32 / 20).max(1))?;
+    Some((
+        u32::try_from(x0).ok()?,
+        u32::try_from(y0).ok()?,
+        u32::try_from(x1.saturating_sub(1)).ok()?,
+        u32::try_from(y1.saturating_sub(1)).ok()?,
+    ))
 }
 
 /// Whether the first frame of a cymbal PNG has a narrow top stem/felt
@@ -887,6 +925,153 @@ fn parse_legacy_v2(
         });
     }
     (!layout.positions.is_empty()).then_some(layout)
+}
+
+fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let (color, _) = reader.output_color_type();
+    if reader.info().bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    let mut raw = vec![0u8; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut raw).ok()?;
+    let (w, h) = (info.width, info.height);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let pixels = w.checked_mul(h)? as usize;
+    let mut out = Vec::with_capacity(pixels.checked_mul(4)?);
+    match color {
+        png::ColorType::Rgba => out.extend_from_slice(&raw[..pixels * 4]),
+        png::ColorType::Rgb => {
+            for p in raw[..pixels * 3].chunks_exact(3) {
+                out.extend_from_slice(&[p[0], p[1], p[2], 255]);
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            for p in raw[..pixels * 2].chunks_exact(2) {
+                out.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
+            }
+        }
+        png::ColorType::Grayscale => {
+            for &p in &raw[..pixels] {
+                out.extend_from_slice(&[p, p, p, 255]);
+            }
+        }
+        png::ColorType::Indexed => return None,
+    }
+    Some((w, h, out))
+}
+
+fn blit_frame(
+    canvas: &mut [u8],
+    cw: usize,
+    ch: usize,
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    ox: i64,
+    oy: i64,
+) {
+    for sy in 0..sh {
+        let dy = oy + sy as i64;
+        if dy < 0 || dy >= ch as i64 {
+            continue;
+        }
+        for sx in 0..sw {
+            let dx = ox + sx as i64;
+            if dx < 0 || dx >= cw as i64 {
+                continue;
+            }
+            let si = (sy * sw + sx) * 4;
+            let sa = u32::from(src[si + 3]);
+            if sa == 0 {
+                continue;
+            }
+            let di = (dy as usize * cw + dx as usize) * 4;
+            if sa == 255 {
+                canvas[di..di + 4].copy_from_slice(&src[si..si + 4]);
+            } else {
+                let inv = 255 - sa;
+                for k in 0..3 {
+                    canvas[di + k] =
+                        ((u32::from(src[si + k]) * sa + u32::from(canvas[di + k]) * inv + 127)
+                            / 255) as u8;
+                }
+                canvas[di + 3] = 255;
+            }
+        }
+    }
+}
+
+/// Renders a complete kit composite from an EZDrummer 2 flat `GraphicsV2`
+/// layout (background plus all drum sprites in layout z-order), cropped to
+/// the studio photo. Used for the library selector cover so Toontrack EZX2
+/// libraries show their kit instead of the empty stand background. Returns a
+/// PNG encoded in memory; no library artwork is copied or bundled.
+#[must_use]
+pub fn kit_cover_png(lib_dir: &Path) -> Option<Vec<u8>> {
+    let layout = read_layout(lib_dir)?;
+    if !layout.legacy_v2 {
+        return None;
+    }
+    let gfx = GraphicsIndex::scan_v2(lib_dir)?;
+    let bg_rel = gfx.background()?;
+    let bg_bytes = read_asset_bytes(lib_dir, bg_rel)?;
+    let (w, h, mut canvas) = decode_png_rgba(&bg_bytes)?;
+    let (cw, ch) = (w as usize, h as usize);
+    let mut positions: Vec<&LayoutPosition> = layout.positions.iter().collect();
+    positions.sort_by_key(|p| p.background_z);
+    for pos in positions {
+        let Some(drum) = pos.drums.first() else {
+            continue;
+        };
+        let Some(stem) = drum.animations.first() else {
+            continue;
+        };
+        let Some(rel) = gfx.resolve(stem, pos.angle, Some(&pos.kind)) else {
+            continue;
+        };
+        let Some(bytes) = read_asset_bytes(lib_dir, rel) else {
+            continue;
+        };
+        let Some((sw_raw, sh_raw, rgba)) = decode_png_rgba(&bytes) else {
+            continue;
+        };
+        let frames = animation_frames(&pos.kind, sw_raw, sh_raw).max(1);
+        let frame_h = sh_raw / frames;
+        if frame_h == 0 {
+            continue;
+        }
+        let sw = sw_raw as usize;
+        let sh = frame_h as usize;
+        let ox = ((f64::from(w) / 2.0 + f64::from(pos.coords[0]) - f64::from(sw_raw) / 2.0).round())
+            as i64;
+        let oy = ((f64::from(h) / 2.0 + f64::from(pos.coords[1]) - f64::from(frame_h) / 2.0)
+            .round()) as i64;
+        blit_frame(&mut canvas, cw, ch, &rgba, sw, sh, ox, oy);
+    }
+    let (x0, y0, x1, y1) = background_content_bbox(lib_dir)?;
+    let x0 = x0.min(w.saturating_sub(1)) as usize;
+    let y0 = y0.min(h.saturating_sub(1)) as usize;
+    let x1 = x1.min(w.saturating_sub(1)) as usize;
+    let y1 = y1.min(h.saturating_sub(1)) as usize;
+    let (ow, oh) = (x1.saturating_sub(x0) + 1, y1.saturating_sub(y0) + 1);
+    let mut cropped = Vec::with_capacity(ow * oh * 4);
+    for y in y0..=y1 {
+        let start = (y * cw + x0) * 4;
+        cropped.extend_from_slice(&canvas[start..start + ow * 4]);
+    }
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, u32::try_from(ow).ok()?, u32::try_from(oh).ok()?);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().ok()?;
+    writer.write_image_data(&cropped).ok()?;
+    drop(writer);
+    Some(out)
 }
 
 /// Reads bytes of a library-relative graphics asset (`"GraphicsV3/..."`, etc.),

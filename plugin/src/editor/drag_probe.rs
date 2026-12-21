@@ -16,6 +16,7 @@ use crate::tests::{activate, block, settle};
 
 fn part(path: PathBuf) -> SavedPart {
     SavedPart {
+        key_map: Default::default(),
         part: 0,
         path,
         channel: 0,

@@ -629,6 +629,8 @@ pub struct RackAudio {
     output_gains: [f32; OUTPUTS],
     /// Optional 64-entry MIDI port/channel remap table (`0..64 -> 0..64`) from a loaded `.nkm`.
     midi_ports: Option<[u8; 64]>,
+    /// Per-part incoming MIDI note remap; identity unless the part sets one.
+    key_maps: Box<[[u8; 128]; MAX_PARTS]>,
     ui_scripts_ns: u64,
     stalled: Vec<Command>,
     stalled_next: Vec<Command>,
@@ -702,6 +704,9 @@ impl RackAudio {
             active_cc_routes: 0,
             output_gains: [1.0; OUTPUTS],
             midi_ports: None,
+            key_maps: Box::new(std::array::from_fn(|_| {
+                std::array::from_fn(|n| u8::try_from(n).unwrap_or(0))
+            })),
             ui_scripts_ns: 0,
             stalled: Vec::with_capacity(256),
             stalled_next: Vec::with_capacity(256),
@@ -1175,10 +1180,12 @@ impl RackAudio {
                         }
                     }
                     let played = self.played.iter().map(|&body| (0, body));
+                    let key_map = &self.key_maps[n];
                     let filtered = input
                         .iter()
                         .copied()
-                        .filter(|(_, e)| listens_mapped(channel, e, midi_ports));
+                        .filter(|(_, e)| listens_mapped(channel, e, midi_ports))
+                        .map(|(at, e)| (at, remap_key_event(e, key_map)));
                     self.events
                         .extend(played.chain(filtered).take(room).map(|(at, body)| Timed {
                             at: SampleTime(p.held.due(now.0 + u64::from(at), &body)),
@@ -1299,10 +1306,12 @@ impl RackAudio {
                         }
                     }
                     let played = self.played.iter().map(|&body| (0, body));
+                    let key_map = &self.key_maps[n];
                     let filtered = input
                         .iter()
                         .copied()
-                        .filter(|(_, e)| listens_mapped(channel, e, midi_ports));
+                        .filter(|(_, e)| listens_mapped(channel, e, midi_ports))
+                        .map(|(at, e)| (at, remap_key_event(e, key_map)));
                     self.events
                         .extend(played.chain(filtered).take(room).map(|(at, body)| Timed {
                             at: SampleTime(p.held.due(now.0 + u64::from(at), &body)),
@@ -1923,6 +1932,7 @@ impl RackAudio {
             | Command::Tempo(_)
             | Command::Panic
             | Command::Play(_)
+            | Command::KeyMap { .. }
             | Command::Capture(_)
             | Command::Look(_)
             | Command::ReadEdit(_)
@@ -2000,6 +2010,7 @@ impl RackAudio {
             | Command::LiveEdit { .. }
             | Command::Mix { .. }
             | Command::Hold { .. }
+            | Command::KeyMap { .. }
             | Command::Master(_)
             | Command::Tempo(_)
             | Command::Panic
@@ -2344,6 +2355,11 @@ impl RackAudio {
                     self.played.push(event);
                 } else {
                     self.dropped += 1;
+                }
+            }
+            Command::KeyMap { part, map } => {
+                if let Some(slot) = self.key_maps.get_mut(part) {
+                    *slot = *map;
                 }
             }
             Command::Capture(c) => match self.capturing.get_mut(c.part) {
@@ -2830,6 +2846,26 @@ const fn wildcard(clap: bool) -> HostPattern {
         id: -1,
         clap,
     }
+}
+
+fn remap_key_event(mut event: Event, map: &[u8; 128]) -> Event {
+    let key = |k: u8| map[usize::from(k.min(127))];
+    let pattern = |mut p: HostPattern| {
+        if (0..128).contains(&p.key) {
+            p.key = i32::from(key(p.key as u8));
+        }
+        p
+    };
+    match &mut event {
+        Event::NoteOn { note, .. } => note.key = key(note.key),
+        Event::NoteOff(p)
+        | Event::NoteOffVelocity(p, _)
+        | Event::Choke(p)
+        | Event::Expression(p, _) => *p = pattern(*p),
+        Event::PerNoteCc { pattern: p, .. } => *p = pattern(*p),
+        _ => {}
+    }
+    event
 }
 
 fn release() -> [Event; 18] {

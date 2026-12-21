@@ -27,6 +27,7 @@ pub(crate) fn probe(name: &str) -> PathBuf {
 pub(crate) fn rack() -> String {
     let parts = (PROBES.iter().enumerate())
         .map(|(n, name)| SavedPart {
+            key_map: Default::default(),
             part: n,
             path: probe(name),
             channel: n as u8,

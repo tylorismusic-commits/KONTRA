@@ -86,6 +86,7 @@ pub(crate) struct PartView {
     ),
     bank_program: Option<u8>,
     bank_programs: Arc<Vec<(u8, String)>>,
+    midi_map: Arc<Vec<(u8, u8)>>,
     cc_learn_armed: Option<(String, Option<usize>)>,
     cc_bindings: Arc<Vec<(String, Option<usize>, u8)>>,
 }
@@ -532,6 +533,7 @@ impl Snapshot {
                             .map(kontra_host::rack::Bank::entries)
                             .unwrap_or_default(),
                     ),
+                    midi_map: Arc::new(rack.midi_remap(slot)),
                     cc_learn_armed: rack
                         .cc_learn_armed()
                         .filter(|(p, _, _)| *p == slot)
@@ -607,6 +609,7 @@ impl Snapshot {
             p.applied_seq.hash(&mut h);
             p.bank_program.hash(&mut h);
             p.bank_programs.len().hash(&mut h);
+            p.midi_map.hash(&mut h);
             p.cc_learn_armed.hash(&mut h);
             p.cc_bindings.hash(&mut h);
             p.sounds.0.hash(&mut h);
@@ -931,6 +934,7 @@ impl Snapshot {
                 editor,
                 bank_program: p.bank_program,
                 bank_programs: p.bank_programs.as_ref().clone(),
+                midi_map: p.midi_map.as_ref().clone(),
                 cc_learn_armed: p.cc_learn_armed.clone(),
                 cc_bindings: p.cc_bindings.as_ref().clone(),
                 ..Part::default()
@@ -1158,7 +1162,13 @@ pub(crate) fn libraries(browser: &Browser) -> Vec<app::Library> {
             favorites: (l.presets.iter().enumerate())
                 .filter_map(|(n, p)| browser.prefs.starred(p).then_some(n))
                 .collect(),
-            art: art(&l.art),
+            art: {
+                let mut candidates = art(&l.art);
+                if l.format == kontra_library::Format::Toontrack {
+                    candidates.insert(0, format!("toontrack-kit\0{}", l.dir.display()));
+                }
+                candidates
+            },
             offline: l.offline.clone(),
         })
         .collect()
@@ -1215,6 +1225,9 @@ fn cover_thumb(image: &kontra_ui::pictures::Image) -> Option<kontra_ui::pictures
 
 /// The bytes of the cover picture `key` names (see [`art`]).
 pub(crate) fn cover(key: &str) -> Option<Vec<u8>> {
+    if let Some(dir) = key.strip_prefix("toontrack-kit\0") {
+        return kontra_host::toontrack_cover(std::path::Path::new(dir));
+    }
     match key.split_once('\0') {
         Some((bank, "")) => kontra_host::bank_cover(bank.as_ref()),
         Some((container, name)) => Library::open(AsRef::<Path>::as_ref(container)).read(name),
@@ -1459,6 +1472,14 @@ pub fn apply(rack: &mut Rack, edit: Edit) {
         Action::Solo(_, on) => return rack.set_solo_mute(slot, on, mute),
         Action::Mute(_, on) => return rack.set_solo_mute(slot, solo, on),
         Action::NoteLength(_, on) => return rack.set_note_length(slot, on),
+        Action::MidiRemap { source, target, .. } => {
+            rack.set_midi_remap(slot, source, target);
+            return;
+        }
+        Action::MidiRemapClear(_) => {
+            rack.clear_midi_remap(slot);
+            return;
+        }
         Action::BankProgram { program, .. } => {
             let _ = rack.select_bank_program(slot, program);
             return;
@@ -1682,6 +1703,8 @@ fn part_of(action: &Action) -> Option<usize> {
         | Action::Solo(n, _)
         | Action::Mute(n, _)
         | Action::NoteLength(n, _)
+        | Action::MidiRemap { part: n, .. }
+        | Action::MidiRemapClear(n)
         | Action::BankProgram { part: n, .. }
         | Action::CcLearnArm { part: n, .. }
         | Action::CcUnlearn { part: n, .. }
@@ -3031,6 +3054,7 @@ mod tests {
             editor: Default::default(),
             bank_program: None,
             bank_programs: Default::default(),
+            midi_map: Default::default(),
             cc_learn_armed: None,
             cc_bindings: Arc::new(Vec::new()),
         });
@@ -3105,6 +3129,7 @@ mod tests {
             editor: Default::default(),
             bank_program: None,
             bank_programs: Default::default(),
+            midi_map: Default::default(),
             cc_learn_armed: None,
             cc_bindings: Arc::new(Vec::new()),
         });
@@ -3211,6 +3236,7 @@ mod tests {
             diag_latent: Arc::default(),
             bank_program: None,
             bank_programs: Arc::default(),
+            midi_map: Default::default(),
             cc_learn_armed: None,
             cc_bindings: Arc::default(),
         };
@@ -3277,6 +3303,7 @@ mod tests {
             diag_latent: Arc::default(),
             bank_program: None,
             bank_programs: Arc::default(),
+            midi_map: Default::default(),
             cc_learn_armed: None,
             cc_bindings: Arc::default(),
         }]
@@ -3549,6 +3576,7 @@ mod tests {
                 diag_latent: Arc::default(),
                 bank_program: None,
                 bank_programs: Arc::default(),
+                midi_map: Default::default(),
                 cc_learn_armed: None,
                 cc_bindings: Arc::default(),
             }
@@ -3976,6 +4004,7 @@ mod tests {
                 editor: Default::default(),
                 bank_program: None,
                 bank_programs: Arc::default(),
+                midi_map: Default::default(),
                 cc_learn_armed: None,
                 cc_bindings: Arc::default(),
             }],

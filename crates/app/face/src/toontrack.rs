@@ -644,8 +644,10 @@ pub fn build_with_extras(
 
         // White hit flash artwork (EZX2 `<Position>-hilite.png`), shown briefly
         // on notes from clicks, hardware MIDI and the internal groove player.
-        // One overlay per trigger key so every articulation lights the piece;
-        // same z as the drum keeps front pieces (popcorn side snare) above it.
+        // One overlay per trigger key so every articulation lights the piece.
+        // Same z and Button paint rank as the drum, declared right after it:
+        // the flash paints over its own drum while later drum widgets on the
+        // same layer (e.g. the popcorn side snare) still paint above it.
         if let Some(path) = &loaded.hit_flash_path {
             let asset = bld.image_asset(path, 1, Some((loaded.frame_w, loaded.frame_h)));
             for &key in &loaded.hit_flash_keys {
@@ -658,11 +660,13 @@ pub fn build_with_extras(
                         width: dw,
                         height: dh,
                     },
-                    ui::Kind::Image,
+                    ui::Kind::Button { momentary: true },
                 );
                 flash.z = bg_z;
                 flash.hidden = true;
                 flash.intercepts_mouse = false;
+                flash.hide.background = true;
+                flash.hide.title = true;
                 flash.source_id = Some(i32::from(key));
                 flash.images.push(ui::ImageUse {
                     asset,

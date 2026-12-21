@@ -48,6 +48,11 @@ pub enum Command {
     Tempo(f32),
     Panic,
     Play(Event),
+    /// Per-part incoming-MIDI note remap (128-entry lookup, identity elsewhere).
+    KeyMap {
+        part: usize,
+        map: Box<[u8; 128]>,
+    },
     Hold {
         part: usize,
         generation: u64,

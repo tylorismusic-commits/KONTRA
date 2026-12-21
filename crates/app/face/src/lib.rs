@@ -931,7 +931,10 @@ fn effective_z(tree_z: &[(Option<ui::WidgetRef>, i32)], own_layer: &[bool], i: u
         let Some(&(parent, z)) = at.and_then(|p| tree_z.get(p.0)) else {
             break;
         };
-        if at.is_some_and(|p| own_layer.get(p.0) == Some(&true)) {
+        // A panel's explicit layer groups its descendants, but the default
+        // layer 0 (present on every .nckp panel) must not flatten a child's
+        // own non-zero layer (ELE's snare sits on layer 1 over layer-0 toms).
+        if z != 0 && at.is_some_and(|p| own_layer.get(p.0) == Some(&true)) {
             eff_z = z;
         }
         at = parent;

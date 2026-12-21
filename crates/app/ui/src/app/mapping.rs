@@ -30,11 +30,13 @@ pub(super) fn view(ui: &mut Ui, p: &Part, n: usize, v: &mut View, out: &mut Vec<
     let grid = grid(ui, p, n, &shown, v, out);
     let under = under(ui, p, n, v);
     let detail = detail(ui, p, n, v, out);
+    let remap = remap(ui, p, n, v, out);
     col![
         row![groups, col![grid, under].gap(SPACE).grow(1).min_w(0)]
             .gap(SPACE)
             .align(Align::Start),
-        detail
+        detail,
+        remap
     ]
     .gap(SPACE)
     .w(Len::Pct(100.))
@@ -277,6 +279,103 @@ fn detail(ui: &mut Ui, p: &Part, n: usize, v: &View, out: &mut Vec<Action>) -> E
         .min_w(0),
         play.el,
     ])
+}
+
+fn key_label(p: &Part, key: u8) -> String {
+    p.face
+        .as_ref()
+        .and_then(|f| {
+            f.tree
+                .key_names
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, name)| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| note_name(key))
+}
+
+/// A compact incoming-MIDI note remap: pick a source and target key and apply.
+/// The host remaps DAW notes before they reach the engine (face clicks stay
+/// direct), persists the mapping with the part, and exposes matching note names.
+fn remap(ui: &mut Ui, p: &Part, n: usize, v: &mut View, out: &mut Vec<Action>) -> El {
+    let source = v.remap_source.unwrap_or(36);
+    let target = v.remap_target.unwrap_or(38);
+    let mut src = f64::from(source);
+    let src_r = kit::nudge(
+        ui,
+        format!("part-{n}-remap-source"),
+        (kit::Icon::Left, "Source note"),
+        &mut src,
+        0.0..=127.0,
+        36.0,
+        &note_name(source),
+    );
+    if src_r.changed {
+        v.remap_source = Some((src.round() as i64).clamp(0, 127) as u8);
+    }
+    let source = v.remap_source.unwrap_or(36);
+    let mut tgt = f64::from(target);
+    let tgt_r = kit::nudge(
+        ui,
+        format!("part-{n}-remap-target"),
+        (kit::Icon::Right, "Target note"),
+        &mut tgt,
+        0.0..=127.0,
+        38.0,
+        &note_name(target),
+    );
+    if tgt_r.changed {
+        v.remap_target = Some((tgt.round() as i64).clamp(0, 127) as u8);
+    }
+    let target = v.remap_target.unwrap_or(38);
+    let apply = button(ui, format!("part-{n}-remap-apply"), "Remap", false);
+    if apply.changed {
+        out.push(Action::MidiRemap {
+            part: n,
+            source,
+            target,
+        });
+    }
+    let clear = button(ui, format!("part-{n}-remap-clear"), "Clear", false);
+    if clear.changed {
+        out.push(Action::MidiRemapClear(n));
+    }
+    let mut rows = vec![
+        row![
+            section("MIDI note remap"),
+            caption("Incoming DAW note → kit note").fill(secondary()),
+            spacer(),
+            src_r.el,
+            caption("→").fill(secondary()),
+            tgt_r.el,
+            apply.el,
+            clear.el,
+        ]
+        .gap(SPACE)
+        .align(Align::Center),
+    ];
+    if p.midi_map.is_empty() {
+        rows.push(
+            caption(format!(
+                "No remaps · {} ({}) plays as configured",
+                note_name(source),
+                key_label(p, source)
+            ))
+            .fill(secondary()),
+        );
+    } else {
+        for &(from, to) in &p.midi_map {
+            rows.push(
+                row![
+                    caption(format!("{} → {}", note_name(from), note_name(to))).fill(secondary()),
+                    caption(key_label(p, to)).fill(secondary()),
+                ]
+                .gap(SPACE),
+            );
+        }
+    }
+    col(rows).gap(HAIR).w(Len::Pct(100.))
 }
 
 #[cfg(test)]

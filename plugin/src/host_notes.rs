@@ -18,8 +18,8 @@ type Names = Vec<(u8, String)>;
 struct State {
     names: Names,
     notifier: Option<HostNotifier>,
-    /// `(part generation, view revision, editor revision)` whose mapping was last read.
-    signature: Option<(u64, u64, u64)>,
+    /// `(part generation, view revision, editor revision, midi-remap hash)` last read.
+    signature: Option<(u64, u64, u64, u64)>,
     /// Parsed label tables cached per part generation and editor revision.
     labels_generation: Option<(u64, u64)>,
     labels: BTreeMap<usize, String>,
@@ -112,7 +112,13 @@ pub(crate) fn refresh(channel: &Channel, rack: &Rack) {
     let tree = view.tree();
     let generation = part.script.generation();
     let editor_revision = part.editor_state.revision;
-    let signature = (generation, view.revision, editor_revision);
+    let map_hash = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        part.midi_map.hash(&mut h);
+        h.finish()
+    };
+    let signature = (generation, view.revision, editor_revision, map_hash);
 
     let labels_needed = {
         let state = lock(&channel.0);
@@ -147,6 +153,14 @@ pub(crate) fn refresh(channel: &Channel, rack: &Rack) {
     }
 
     let mut by_key: BTreeMap<u8, String> = BTreeMap::new();
+    // Script-set key names (`set_key_name`: ELE, Krim, Deviant, Toontrack,
+    // Ample) are already resolved on the kit face tree.
+    for (key, name) in &tree.key_names {
+        let name = name.trim();
+        if !name.is_empty() {
+            by_key.insert(*key, name.to_owned());
+        }
+    }
     let mut mapped: Vec<(u8, bool, usize, String)> = Vec::new();
     for widget in &tree.widgets {
         let Some((index, alt)) = control_index(&widget.name) else {
@@ -172,6 +186,17 @@ pub(crate) fn refresh(channel: &Channel, rack: &Rack) {
     mapped.sort_by_key(|&(key, alt, index, _)| (key, alt, index));
     for (key, _alt, _index, name) in mapped {
         by_key.entry(key).or_insert(name);
+    }
+    // A part MIDI remap changes which instrument key an incoming note plays;
+    // report names at the incoming keys so the host piano roll matches audio.
+    if !part.midi_map.is_empty() {
+        let remapped: BTreeMap<u8, String> = (0..=127u8)
+            .filter_map(|key| {
+                let target = part.midi_map.get(&key).copied().unwrap_or(key);
+                by_key.get(&target).map(|name| (key, name.clone()))
+            })
+            .collect();
+        by_key = remapped;
     }
     let names: Names = by_key.into_iter().collect();
     if state.names == names {

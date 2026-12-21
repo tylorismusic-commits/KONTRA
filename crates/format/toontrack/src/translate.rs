@@ -1953,9 +1953,23 @@ fn bleed_sends_match(ch: &Channel, defined_pairs: &BTreeSet<u32>) -> bool {
 ///
 /// In SD2/SD3 presets, stereo-linked effects live on the left half (`Oh`,
 /// `buss 2p`) while the right half has `effects: []` and omitted `route`.
+fn route_destination(route: Option<Route>) -> Option<(u8, u32)> {
+    match route {
+        None => Some((0, 0)),
+        Some(Route::Buss(n)) => Some((1, n)),
+        Some(Route::Output(n)) if n >= 0 => Some((0, u32::try_from(n).ok()?)),
+        Some(Route::Output(_)) => Some((2, 0)),
+        Some(Route::Raw(n)) if n >= Route::OUTPUTS => {
+            Some((1, u32::try_from(n - Route::OUTPUTS).ok()?))
+        }
+        Some(Route::Raw(n)) if n >= 0 => Some((0, u32::try_from(n).ok()?)),
+        Some(Route::Raw(_)) => Some((2, 0)),
+    }
+}
+
 fn right_differs(l: &Channel, r: &Channel) -> bool {
     (!r.effects.is_empty() && r.effects != l.effects)
-        || (r.effective_route().is_some() && r.effective_route() != l.effective_route())
+        || route_destination(r.effective_route()) != route_destination(l.effective_route())
         || (!r.sends.is_empty() && sends_differ(l, r))
 }
 
@@ -1967,7 +1981,10 @@ fn sends_differ(l: &Channel, r: &Channel) -> bool {
             .map(|s| ((s.pair, s.second), (s.volume.to_bits(), s.tap)))
             .collect()
     };
-    map(l) != map(r)
+    let right = map(r);
+    // EZX2 presets keep stereo-linked send levels on the left half and mirror
+    // inactive placeholders on the right; only active right sends differ.
+    !right.is_empty() && map(l) != right
 }
 
 /// SD bus pairs in an order where every pair comes before each pair it

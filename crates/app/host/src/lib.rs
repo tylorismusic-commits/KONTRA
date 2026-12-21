@@ -23,6 +23,7 @@ pub mod sound;
 pub mod state;
 pub use kontra_face as ui;
 /// The picture a UVI bank shows in the browser.
+pub use kontra_format_toontrack::layout::kit_cover_png as toontrack_cover;
 pub use kontra_format_uvi::cover as bank_cover;
 pub mod view;
 

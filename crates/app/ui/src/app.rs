@@ -202,6 +202,8 @@ pub struct Part {
     pub cc_learn_armed: Option<(String, Option<usize>)>,
     /// Bound MIDI CC assignments `(widget_name, cell, cc_number)` on this part.
     pub cc_bindings: Vec<(String, Option<usize>, u8)>,
+    /// Incoming MIDI note remap `(source, target)` on this part.
+    pub midi_map: Vec<(u8, u8)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -373,6 +375,8 @@ pub struct View {
     pub mapping_search: String,
     pub mapping_cell: Option<(u8, u8)>,
     pub mapping_zone: Option<usize>,
+    pub remap_source: Option<u8>,
+    pub remap_target: Option<u8>,
     pub sound_group: usize,
     pub sound_one: bool,
     pub sound_lower: Lower,
@@ -466,6 +470,13 @@ pub enum Action {
     Mute(usize, bool),
     /// Play only for the MIDI note length (force a click-free 0 release).
     NoteLength(usize, bool),
+    /// Remap incoming MIDI note `source` to `target` on `part` (`source == target` clears it).
+    MidiRemap {
+        part: usize,
+        source: u8,
+        target: u8,
+    },
+    MidiRemapClear(usize),
     BusVolume {
         part: usize,
         bus: u16,

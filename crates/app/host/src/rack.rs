@@ -319,6 +319,8 @@ pub struct Part {
     pub mute: bool,
     /// Play only for the MIDI note length (force a click-free 0 release).
     pub note_length: bool,
+    /// Incoming MIDI note remap (`source -> target`) for this part.
+    pub midi_map: BTreeMap<u8, u8>,
     pub script: ScriptState,
     pub plan: Option<Arc<Plan>>,
     pub delays: Option<Delays>,
@@ -882,6 +884,19 @@ fn command_ui_seq(cmd: &Command) -> u64 {
         | Command::BusMute { ui_seq, .. } => ui_seq,
         _ => 0,
     }
+}
+
+pub(crate) fn key_map_array(map: &BTreeMap<u8, u8>) -> [u8; 128] {
+    let mut out = [0u8; 128];
+    for (n, slot) in out.iter_mut().enumerate() {
+        *slot = u8::try_from(n).unwrap_or(0);
+    }
+    for (&from, &to) in map {
+        if let Some(slot) = out.get_mut(usize::from(from)) {
+            *slot = to;
+        }
+    }
+    out
 }
 
 fn is_note_off_event(event: &Event) -> bool {
@@ -2376,6 +2391,7 @@ impl Rack {
             solo: false,
             mute: false,
             note_length: false,
+            midi_map: BTreeMap::new(),
             script: ScriptState {
                 vars: loaded.persist,
                 loaded: saved,
@@ -2500,17 +2516,24 @@ impl Rack {
         info.editor_state.edit_epoch_seen = 0;
         info.editor_state.edit_dirty = false;
         info.editor_state.revision = info.editor_state.revision.wrapping_add(1);
-        let (solo, mute, mix, note_length) = slot
-            .as_ref()
-            .map_or((info.solo, info.mute, info.mix, info.note_length), |p| {
-                (p.solo, p.mute, p.mix, p.note_length)
-            });
+        let (solo, mute, mix, note_length, midi_map) = slot.as_ref().map_or(
+            (
+                info.solo,
+                info.mute,
+                info.mix,
+                info.note_length,
+                BTreeMap::new(),
+            ),
+            |p| (p.solo, p.mute, p.mix, p.note_length, p.midi_map.clone()),
+        );
         engine.set_note_length(note_length);
+        let map = key_map_array(&midi_map);
         *slot = Some(Part {
             solo,
             mute,
             mix,
             note_length,
+            midi_map,
             ..info
         });
         let generation = self.generation;
@@ -2523,6 +2546,10 @@ impl Rack {
                 ..mix
             },
             generation,
+        });
+        self.send(Command::KeyMap {
+            part,
+            map: Box::new(map),
         });
         // A fresh engine plays every bus: the mixer's mutes and solos again.
         for (bus, muted) in muted {
@@ -2565,6 +2592,10 @@ impl Rack {
             if let Some(generation) = generation {
                 self.send(Command::Remove { part, generation });
             }
+            self.send(Command::KeyMap {
+                part,
+                map: Box::new(key_map_array(&BTreeMap::new())),
+            });
             self.resend_mix();
             self.cc_bindings.retain(|b| b.part != part);
             if self
@@ -2606,6 +2637,41 @@ impl Rack {
                 on,
             });
         }
+    }
+
+    /// Remaps incoming MIDI note `source` to `target` on `part`; equal notes clear it.
+    pub fn set_midi_remap(&mut self, part: usize, source: u8, target: u8) {
+        if let Some(p) = self.part_mut(part) {
+            if source == target || source >= 128 || target >= 128 {
+                p.midi_map.remove(&source);
+            } else {
+                p.midi_map.insert(source, target);
+            }
+            let map = key_map_array(&p.midi_map);
+            self.send_coalesced(Command::KeyMap {
+                part,
+                map: Box::new(map),
+            });
+        }
+    }
+
+    pub fn clear_midi_remap(&mut self, part: usize) {
+        if let Some(p) = self.part_mut(part) {
+            p.midi_map.clear();
+            self.send_coalesced(Command::KeyMap {
+                part,
+                map: Box::new(key_map_array(&BTreeMap::new())),
+            });
+        }
+    }
+
+    #[must_use]
+    pub fn midi_remap(&self, part: usize) -> Vec<(u8, u8)> {
+        self.parts()
+            .get(part)
+            .and_then(Option::as_ref)
+            .map(|p| p.midi_map.iter().map(|(&a, &b)| (a, b)).collect())
+            .unwrap_or_default()
     }
 
     /// Attaches a direct, script-free [`kontra_ui_model::Interface`] to `part`.

@@ -175,6 +175,7 @@ fn move_control(params: &KontraParams) -> Option<(String, i64)> {
 /// saves, reloads into a fresh plugin, plays again and saves again.
 fn recall(path: PathBuf) -> Result<String, String> {
     let saved = Saved::new(vec![SavedPart {
+        key_map: Default::default(),
         part: 0,
         path: path.clone(),
         channel: 0,
@@ -361,6 +362,7 @@ fn auto_align_reports_the_latest_part_and_holds_the_other() {
         return;
     };
     let part = |part: usize, path: PathBuf| SavedPart {
+        key_map: Default::default(),
         part,
         path,
         channel: 0,
@@ -455,6 +457,7 @@ fn a_library_control_moved_in_the_editor_reaches_its_script_and_shows() {
         return;
     };
     let saved = Saved::new(vec![SavedPart {
+        key_map: Default::default(),
         part: 0,
         path,
         channel: 0,
@@ -1059,6 +1062,7 @@ fn console(params: &KontraParams, dsp: &mut Dsp, name: &str, value: i64) {
 fn shreddage_eq() -> Option<(KontraParams, Dsp, f32)> {
     let path = library(SHREDDAGE)?;
     let saved = Saved::new(vec![SavedPart {
+        key_map: Default::default(),
         part: 0,
         path,
         channel: 0,
@@ -1296,6 +1300,7 @@ fn the_same_state_restored_again_loads_nothing_twice() {
         return;
     };
     let saved = Saved::new(vec![SavedPart {
+        key_map: Default::default(),
         part: 0,
         path,
         channel: 0,
@@ -1416,6 +1421,7 @@ fn uvi_knob_moves_the_sound_and_survives_reload(program: &str, knob: &str, to: f
         return;
     }
     let part = |path: PathBuf| SavedPart {
+        key_map: Default::default(),
         part: 0,
         path,
         channel: 0,
@@ -1577,6 +1583,7 @@ fn a_script_timer_runs_with_the_transport_stopped_and_no_block_stalls() {
         return;
     };
     let saved = Saved::new(vec![SavedPart {
+        key_map: Default::default(),
         part: 0,
         path,
         channel: 0,
@@ -1694,6 +1701,7 @@ fn armory(path: &str) -> Option<PathBuf> {
 /// A state holding `path` in part 0.
 fn one_part(path: &Path) -> String {
     Saved::new(vec![SavedPart {
+        key_map: Default::default(),
         part: 0,
         path: path.to_owned(),
         channel: 0,
@@ -1792,6 +1800,7 @@ fn a_snapshot_recalls_its_effects_without_holding_the_rack() {
             continue;
         };
         let saved = Saved::new(vec![SavedPart {
+            key_map: Default::default(),
             part: 0,
             path: base,
             channel: 0,
@@ -1945,6 +1954,7 @@ fn conflux_edit_tab_switches_the_page() {
         return;
     };
     let saved = Saved::new(vec![SavedPart {
+        key_map: Default::default(),
         part: 0,
         path,
         channel: 0,
@@ -2057,6 +2067,7 @@ fn a_panic_in_the_render_is_one_silent_block_and_the_next_plays() {
     )
     .unwrap();
     let saved = Saved::new(vec![SavedPart {
+        key_map: Default::default(),
         part: 0,
         path: sfz,
         channel: 0,
@@ -2128,6 +2139,7 @@ fn a_host_macro_learns_a_touched_control_and_drives_it() {
         return;
     };
     let saved = Saved::new(vec![SavedPart {
+        key_map: Default::default(),
         part: 0,
         path,
         channel: 0,
@@ -2284,6 +2296,7 @@ fn dc_part(params: &KontraParams, source: &str) -> (kontra_stream::Store, String
     let engine = Engine::new(Arc::new(plan), store.client(), 48_000);
     let message = engine.last_message().to_owned();
     let part = Part {
+        midi_map: Default::default(),
         editor_state: Default::default(),
         path: None,
         source: None,
@@ -2463,6 +2476,7 @@ fn a_project_with_a_kontakt_and_a_uvi_part_reopens_as_it_was_saved() {
         return;
     }
     let part = |part: usize, path: PathBuf, preset: Option<PathBuf>| SavedPart {
+        key_map: Default::default(),
         part,
         path,
         channel: 0,
@@ -3430,6 +3444,7 @@ fn kit_click_sustains_while_held_and_stops_on_release_with_note_length_on() {
     }
     let engine = Engine::new(Arc::new(plan), store.client(), RATE as u32);
     let part = Part {
+        midi_map: Default::default(),
         editor_state: Default::default(),
         path: None,
         source: None,

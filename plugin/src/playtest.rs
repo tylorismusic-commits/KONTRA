@@ -659,6 +659,7 @@ fn limited(params: &KontraParams) -> (bool, usize) {
 /// A host's saved state with `path` loaded in part 0.
 fn state(path: PathBuf) -> String {
     let saved = Saved::new(vec![SavedPart {
+        key_map: Default::default(),
         part: 0,
         path,
         channel: 0,
