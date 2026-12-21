@@ -533,20 +533,28 @@ fn mixer_effects_routes_and_sends() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// Legacy EZX2 raw bus routes (`route 16 + p`) keep the dry channel on
-/// main and feed the preset bus in parallel; explicit `route buss p` still
-/// replaces main.
+/// Kick/snare on a layered EZX2 bus tree (many busses feeding a quiet
+/// master bus) keep their dry path alongside the bus send; other channels
+/// stay bus-only so they do not comb-filter or double.
 #[test]
-fn legacy_raw_bus_routes_stay_on_main_in_parallel() {
-    let mixer = "Kick {\nvolume 0.5\nroute 16\n}\n\
-                 buss 0 {\npan 0.5\nvolume 0.42658\n}\nbuss 1 {\npan 0.5\nvolume 0.42658\n}\n";
-    let (root, inst) = load_with("raw-bus", "", mixer);
+fn layered_bus_tree_keeps_only_kick_and_snare_dry() {
+    let mixer = "Kick {\nvolume 1\nroute 16\n}\nOh {\nvolume 1\nroute 16\n}\n\
+                 buss 0 {\npan 0\nvolume 1\nsend 2 {\nactive 1\nvolume 1\n}\n}\n\
+                 buss 1 {\npan 1\nvolume 1\nsend 2 {\nactive 1\nvolume 1\n}\n}\n\
+                 buss 2 {\npan 0\nvolume 1\nsend 2 {\nactive 1\nvolume 1\n}\n}\n\
+                 buss 3 {\npan 1\nvolume 1\nsend 2 {\nactive 1\nvolume 1\n}\n}\n\
+                 buss 4 {\npan 0\nvolume 0.2\n}\nbuss 5 {\npan 1\nvolume 0.2\n}\n";
+    let (root, inst) = load_with("layered-bus", "", mixer);
     std::fs::remove_dir_all(&root).unwrap();
     let bus = |n: &str| inst.buses.iter().position(|b| b.name == n).unwrap();
     let kick = &inst.buses[bus("Kick")];
+    let oh = &inst.buses[bus("Oh")];
     assert!(kick.to_main);
     assert_eq!(kick.sends.len(), 1);
     assert_eq!(kick.sends[0].bus, bus("Bus 1"));
+    assert!(!oh.to_main);
+    assert_eq!(oh.sends.len(), 1);
+    assert_eq!(oh.sends[0].bus, bus("Bus 1"));
 }
 
 /// A group's (slot, take name) pairs.

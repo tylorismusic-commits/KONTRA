@@ -673,14 +673,47 @@ impl<'a> Builder<'a, '_> {
         let mut output = 0;
         match ch.effective_route() {
             Some(r) if r.buss().is_some() => {
-                // Explicit SD3 `route buss p` replaces the channel's main
-                // output. Legacy EZX2 raw routes (`route 16 + p`) feed the
-                // bus in parallel while the dry channel stays on main; the
-                // preset bus faders are a blended parallel path, so dropping
-                // main left snares and kicks far too quiet.
-                if matches!(r, Route::Buss(_)) {
-                    to_main = false;
-                }
+                // EZX2 presets whose source busses feed a further master bus
+                // (Pop Punk's layered bus tree) leave kick and snare buried
+                // when their dry channel is removed. Keep just those drums on
+                // main alongside the bus send; other channels and packs whose
+                // busses go straight to main (Hard Rock) stay bus-only.
+                let layered = match r {
+                    Route::Raw(n) if n >= Route::OUTPUTS => {
+                        let pair = r.buss().unwrap_or_default();
+                        let feeds_master = self.kit.mixer.busses.iter().any(|(i, bus)| {
+                            (*i == 2 * pair || *i == 2 * pair + 1)
+                                && bus.sends.iter().any(|s| {
+                                    let target_is_master =
+                                        self.kit.mixer.busses.iter().any(|(j, target)| {
+                                            (*j == 2 * s.pair || *j == 2 * s.pair + 1)
+                                                && target.volume < 0.3
+                                        });
+                                    let fan_in = self
+                                        .kit
+                                        .mixer
+                                        .busses
+                                        .iter()
+                                        .filter(|(_, other)| {
+                                            other.sends.iter().any(|t| {
+                                                plays(t) && t.pair == s.pair && t.volume >= 0.999
+                                            })
+                                        })
+                                        .count();
+                                    plays(s)
+                                        && s.pair != pair
+                                        && s.volume >= 0.999
+                                        && target_is_master
+                                        && fan_in >= 4
+                                })
+                        });
+                        feeds_master
+                    }
+                    _ => false,
+                };
+                let drum = ch.name.to_ascii_lowercase();
+                let keep_dry = layered && (drum.starts_with("kick") || drum.starts_with("snare"));
+                to_main = keep_dry;
                 if let Some(&to) = r.buss().and_then(|n| made.get(&n)) {
                     sends.push(ir::BusSend {
                         bus: to,
