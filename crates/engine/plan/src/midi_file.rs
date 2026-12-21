@@ -58,6 +58,9 @@ pub struct Smf {
     pub events: Vec<Event>,
     pub division: u16,
     pub tracks: i32,
+    /// Each track's written end tick (including the End-of-Track delta:
+    /// trailing silent bars). Empty for objects built in memory.
+    pub track_ends: Vec<i32>,
     pub area: Area,
 }
 
@@ -146,6 +149,7 @@ pub fn read(bytes: &[u8]) -> Option<Smf> {
         return None;
     }
     let mut events: Vec<Event> = Vec::new();
+    let mut track_ends: Vec<i32> = Vec::new();
     for track in 0..i32::from(tracks) {
         (file.take(4)? == b"MTrk").then_some(())?;
         let len = file.be32()?;
@@ -217,11 +221,13 @@ pub fn read(bytes: &[u8]) -> Option<Smf> {
                 e.length = (tick as i32 - e.pos).max(0);
             }
         }
+        track_ends.push(i32::try_from(tick).ok()?);
     }
     Some(Smf {
         events,
         division,
         tracks: i32::from(tracks),
+        track_ends,
         area: Area::WHOLE,
     })
 }
@@ -305,7 +311,17 @@ pub fn write(smf: &Smf) -> Option<Vec<u8>> {
             data.extend(bytes.get(..size)?);
             last = tick;
         }
-        data.extend([0, 0xFF, 0x2F, 0]);
+        let track_end = smf
+            .track_ends
+            .get(usize::try_from(track).unwrap_or(usize::MAX))
+            .map_or(last, |&end| end.saturating_sub(p0).max(last));
+        put_vlq(
+            &mut data,
+            u32::try_from(track_end - last)
+                .ok()
+                .filter(|&d| d < 1 << 28)?,
+        );
+        data.extend([0xFF, 0x2F, 0]);
         out.extend(b"MTrk");
         out.extend(u32::try_from(data.len()).ok()?.to_be_bytes());
         out.extend(data);
@@ -354,6 +370,7 @@ mod tests {
             events,
             division: 480,
             tracks: 2,
+            track_ends: Vec::new(),
             area: Area::WHOLE,
         };
         let bytes = write(&smf).expect("valid events");
@@ -381,6 +398,7 @@ mod tests {
             events: vec![note(0, 0, 60, 10), note(0, 100, 61, 10)],
             division: 96,
             tracks: 1,
+            track_ends: Vec::new(),
             area: Area {
                 pos: (50, -1),
                 tracks: (-1, -1),
@@ -392,6 +410,21 @@ mod tests {
         smf.events[0].byte1 = 200;
         smf.area = Area::WHOLE;
         assert!(write(&smf).is_none());
+    }
+
+    #[test]
+    fn read_and_write_keep_end_of_track_trailing_silence() {
+        let mut smf = Smf {
+            events: vec![note(0, 0, 36, 240)],
+            division: 480,
+            tracks: 1,
+            track_ends: vec![1920],
+            area: Area::WHOLE,
+        };
+        let back = read(&write(&smf).unwrap()).unwrap();
+        assert_eq!(back.track_ends, vec![1920]);
+        smf.track_ends.clear();
+        assert!(read(&write(&smf).unwrap()).is_some());
     }
 
     #[test]
@@ -417,6 +450,7 @@ mod tests {
             ],
             division: 480,
             tracks: 2,
+            track_ends: Vec::new(),
             area: Area {
                 pos: (240, 480),
                 tracks: (0, 1),

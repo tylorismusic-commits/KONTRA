@@ -56,6 +56,9 @@ pub(crate) struct PartView {
     /// The keys its zones play, read again when its plan changes (a load,
     /// a zone edit, a sound swap).
     keys: PlayedKeys,
+    /// UI-visible zone rows (capped for very large multi-mic kits), rebuilt
+    /// with the plan.
+    zones: Arc<Vec<app::Zone>>,
     name: String,
     /// Its library's name in the browser, if the browser lists it.
     library: String,
@@ -470,6 +473,37 @@ impl Snapshot {
                         Arc::new(p.played_keys()),
                     ),
                 };
+                let zones = match same.as_ref() {
+                    Some(v) if same_plan(v.keys.0.as_ref(), p.plan.as_ref()) => {
+                        Arc::clone(&v.zones)
+                    }
+                    _ => Arc::new(p.plan.as_ref().map_or_else(Vec::new, |plan| {
+                        const MAX_UI_ZONES: usize = 4096;
+                        let zt = &plan.zone_table;
+                        plan.zones
+                            .iter()
+                            .enumerate()
+                            .take(MAX_UI_ZONES)
+                            .map(|(i, z)| {
+                                let sample = zt
+                                    .row_of(z.id)
+                                    .map(|row| zt.name_at(row).to_owned())
+                                    .filter(|name| !name.is_empty())
+                                    .unwrap_or_else(|| format!("Zone {}", i + 1));
+                                app::Zone {
+                                    group: z.group as usize,
+                                    sample,
+                                    keys: (*z.keys.start(), *z.keys.end()),
+                                    velocities: (*z.velocities.start(), *z.velocities.end()),
+                                    root: z.root,
+                                    tune: z.tune,
+                                    volume: f64::from(20.0 * z.gain.max(1e-6).log10()),
+                                    pan: f64::from(z.pan),
+                                }
+                            })
+                            .collect()
+                    })),
+                };
                 // A recall changes the path, not the load.
                 let (library, preset) = match same.as_ref() {
                     Some(v) if !rescanned && v.path == p.path => (v.library.clone(), v.preset),
@@ -513,6 +547,7 @@ impl Snapshot {
                     sounds,
                     mixer,
                     keys,
+                    zones,
                     name: p.name.clone(),
                     library,
                     preset,
@@ -614,6 +649,8 @@ impl Snapshot {
             p.cc_bindings.hash(&mut h);
             p.sounds.0.hash(&mut h);
             p.keys.0.as_ref().map(|w| w.as_ptr() as usize).hash(&mut h);
+            p.zones.len().hash(&mut h);
+            p.zones.as_ptr().hash(&mut h);
             p.editor.0.hash(&mut h);
             p.mixer.0.hash(&mut h);
             p.diag_count.hash(&mut h);
@@ -924,6 +961,7 @@ impl Snapshot {
                 mute,
                 note_length,
                 keys: p.keys.1.as_ref().clone(),
+                zones: p.zones.as_ref().clone(),
                 needs: p.needs.as_ref().clone(),
                 open,
                 tab,
@@ -3038,6 +3076,7 @@ mod tests {
             sounds: Default::default(),
             mixer: Default::default(),
             keys: Default::default(),
+            zones: Default::default(),
             name: String::new(),
             library: String::new(),
             preset: None,
@@ -3113,6 +3152,7 @@ mod tests {
             sounds: Default::default(),
             mixer: Default::default(),
             keys: Default::default(),
+            zones: Default::default(),
             name: String::new(),
             library: String::new(),
             preset: None,
@@ -3215,6 +3255,7 @@ mod tests {
             sounds: Default::default(),
             mixer: Default::default(),
             keys: Default::default(),
+            zones: Default::default(),
             name: String::new(),
             library: String::new(),
             preset: None,
@@ -3282,6 +3323,7 @@ mod tests {
             sounds: Default::default(),
             mixer: Default::default(),
             keys: Default::default(),
+            zones: Default::default(),
             name: String::new(),
             library: String::new(),
             preset: None,
@@ -3561,6 +3603,7 @@ mod tests {
                 sounds: Default::default(),
                 mixer: Default::default(),
                 keys: Default::default(),
+                zones: Default::default(),
                 name: name.to_owned(),
                 library: String::new(),
                 preset: None,
@@ -3984,6 +4027,7 @@ mod tests {
                 preset: None,
                 modified: false,
                 keys: Default::default(),
+                zones: Default::default(),
                 sounds: (0, Arc::default()),
                 mixer: (0, Arc::default()),
                 mix: kontra_host::rack::Mix {

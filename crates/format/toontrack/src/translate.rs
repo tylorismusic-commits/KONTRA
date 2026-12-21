@@ -673,7 +673,14 @@ impl<'a> Builder<'a, '_> {
         let mut output = 0;
         match ch.effective_route() {
             Some(r) if r.buss().is_some() => {
-                to_main = false;
+                // Explicit SD3 `route buss p` replaces the channel's main
+                // output. Legacy EZX2 raw routes (`route 16 + p`) feed the
+                // bus in parallel while the dry channel stays on main; the
+                // preset bus faders are a blended parallel path, so dropping
+                // main left snares and kicks far too quiet.
+                if matches!(r, Route::Buss(_)) {
+                    to_main = false;
+                }
                 if let Some(&to) = r.buss().and_then(|n| made.get(&n)) {
                     sends.push(ir::BusSend {
                         bus: to,

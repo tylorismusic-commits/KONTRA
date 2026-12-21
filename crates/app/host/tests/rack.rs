@@ -69,6 +69,7 @@ fn part(name: &str) -> Part {
         solo: false,
         mute: false,
         note_length: false,
+        midi_map: Default::default(),
         script: Default::default(),
         plan: None,
         delays: None,
@@ -1491,6 +1492,7 @@ fn a_midi_object_saves_and_a_midi_file_loads_after_init() {
         }],
         division: 480,
         tracks: 1,
+        track_ends: Vec::new(),
         area: Area::WHOLE,
     };
     std::fs::write(dir.join("in.mid"), write(&smf).unwrap()).unwrap();

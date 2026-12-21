@@ -41,6 +41,8 @@ pub struct Variation {
     /// On-disk `.mid` file for this variation (dragged out unchanged).
     pub path: PathBuf,
     pub notes: Vec<Note>,
+    /// Written length in beats (through End-of-Track, preserving trailing silence).
+    pub length: f64,
 }
 
 /// One groove pattern folder (for example `155-S032@VERSE`).
@@ -126,7 +128,7 @@ fn read_pattern(folder: &Path) -> Option<Pattern> {
         let Ok(bytes) = std::fs::read(&file) else {
             continue;
         };
-        let notes = parse_smf_notes(&bytes);
+        let (notes, length) = parse_smf(&bytes);
         if notes.is_empty() {
             continue;
         }
@@ -139,6 +141,7 @@ fn read_pattern(folder: &Path) -> Option<Pattern> {
             name,
             path: file.clone(),
             notes,
+            length,
         });
     }
     if variations.is_empty() {
@@ -205,7 +208,8 @@ pub fn player_script(patterns: &[Pattern]) -> Option<String> {
     for pattern in patterns {
         src.push_str("{");
         for variation in &pattern.variations {
-            src.push_str("{");
+            // Each variation is `{ length_beats, {note}, {note}, ... }`.
+            let _ = write!(src, "{{{:.4},", variation.length);
             for note in &variation.notes {
                 let _ = write!(
                     src,
@@ -238,14 +242,17 @@ local function start()
   local pattern = PATTERNS[current]
   if not pattern or #pattern == 0 then return end
   variation = ((variation - 1) % #pattern) + 1
-  local sequence = pattern[variation]
+  local variation_data = pattern[variation]
+  local length = variation_data[1]
+  local sequence = variation_data
   playing = true
   local mine = generation
   spawn(function()
     while playing and mine == generation do
       local at = 0
-      for _, event in ipairs(sequence) do
+      for i = 2, #sequence do
         if not playing or mine ~= generation then return end
+        local event = sequence[i]
         local when = event[1]
         if when > at then
           waitBeat(when - at)
@@ -253,6 +260,10 @@ local function start()
         end
         if not playing or mine ~= generation then return end
         playNote(event[2], event[3], beat2ms(event[4]))
+      end
+      -- Wait out the file's trailing silent beats before looping.
+      if length > at then
+        waitBeat(length - at)
       end
     end
   end)
@@ -306,15 +317,22 @@ end
 /// drives playback.
 #[must_use]
 pub fn parse_smf_notes(bytes: &[u8]) -> Vec<Note> {
-    let Some(notes) = parse_smf_inner(bytes) else {
-        return Vec::new();
-    };
-    let mut notes = notes;
-    notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.key.cmp(&b.key)));
-    notes
+    parse_smf(bytes).0
 }
 
-fn parse_smf_inner(bytes: &[u8]) -> Option<Vec<Note>> {
+/// Note events and the written length (through End-of-Track) in beats.
+fn parse_smf(bytes: &[u8]) -> (Vec<Note>, f64) {
+    let Some((mut notes, mut length)) = parse_smf_inner(bytes) else {
+        return (Vec::new(), 0.0);
+    };
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.key.cmp(&b.key)));
+    for note in &notes {
+        length = length.max(note.start + note.duration);
+    }
+    (notes, length)
+}
+
+fn parse_smf_inner(bytes: &[u8]) -> Option<(Vec<Note>, f64)> {
     if bytes.get(0..4) != Some(b"MThd") || bytes.len() < 14 {
         return None;
     }
@@ -327,6 +345,7 @@ fn parse_smf_inner(bytes: &[u8]) -> Option<Vec<Note>> {
     let tpq = f64::from(division);
     let mut pos = 8usize.checked_add(header_len)?;
     let mut out = Vec::new();
+    let mut length = 0.0f64;
     for _ in 0..tracks {
         if bytes.get(pos..pos + 4) != Some(b"MTrk") {
             break;
@@ -413,9 +432,10 @@ fn parse_smf_inner(bytes: &[u8]) -> Option<Vec<Note>> {
                 duration,
             });
         }
+        length = length.max(last_tick as f64 / tpq);
         pos = end;
     }
-    Some(out)
+    Some((out, length))
 }
 
 fn read_vlq(bytes: &[u8], pos: &mut usize, end: usize) -> Option<u32> {
@@ -482,6 +502,7 @@ mod tests {
                     velocity: 110,
                     duration: 0.25,
                 }],
+                length: 1.0,
             }],
         }];
         let script = player_script(&patterns).unwrap();
@@ -506,6 +527,7 @@ mod tests {
                     velocity: 100,
                     duration: 0.25,
                 }],
+                length: 1.0,
             }],
         };
         let patterns: Vec<Pattern> = (0..24).map(pattern).collect();

@@ -447,6 +447,7 @@ pub(super) fn answer(
             events: Vec::with_capacity(len),
             division: 0,
             tracks: 0,
+            track_ends: Vec::new(),
             area: kontra_engine::midi_file::Area::WHOLE,
         }),
         detected: None,

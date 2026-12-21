@@ -1859,6 +1859,7 @@ impl Rack {
                 events: Vec::with_capacity(4096),
                 division: 0,
                 tracks: 0,
+                track_ends: Vec::new(),
                 area: kontra_engine::midi_file::Area::WHOLE,
             }),
             detected: None,

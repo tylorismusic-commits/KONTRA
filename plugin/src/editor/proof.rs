@@ -40,6 +40,26 @@ const DEPARTURES: &[(&str, &[&str], &str)] = &[
         "origin/main laid the sheet out 564x295 around a 432x141 card and centred the box, so the card sat high; MORF 2 centres the card",
     ),
     (
+        "part-mapping",
+        &[
+            "part-1-fold",
+            "part-1-preset",
+            "part-1-prev",
+            "part-1-next",
+            "part-1-channel",
+            "part-1-output",
+            "part-1-pan",
+            "part-1-volume",
+            "part-1-tune",
+            "part-1-sm-solo",
+            "part-1-sm-mute",
+            "part-1-more",
+            "part-1-remove",
+            "rack-drop",
+        ],
+        "Mapping tab now lists zone rows and the MIDI remap controls, growing the part panel",
+    ),
+    (
         "part-editor",
         &[
             "ed-0-pillar-Components",

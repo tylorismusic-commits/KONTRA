@@ -11,10 +11,12 @@ use crate::kit::{self, button, field, list_row, section};
 use crate::theme::{HAIR, SPACE, TEXT, TIGHT, part_color, secondary};
 
 pub(super) fn view(ui: &mut Ui, p: &Part, n: usize, v: &mut View, out: &mut Vec<Action>) -> El {
+    let remap_section = remap(ui, p, n, v, out);
     if p.zones.is_empty() {
         return col![
             section("Mapping"),
-            body("This instrument maps no zones.").fill(secondary())
+            body("This instrument maps no zones.").fill(secondary()),
+            remap_section
         ]
         .gap(SPACE)
         .align(Align::Start)
@@ -30,13 +32,12 @@ pub(super) fn view(ui: &mut Ui, p: &Part, n: usize, v: &mut View, out: &mut Vec<
     let grid = grid(ui, p, n, &shown, v, out);
     let under = under(ui, p, n, v);
     let detail = detail(ui, p, n, v, out);
-    let remap = remap(ui, p, n, v, out);
     col![
         row![groups, col![grid, under].gap(SPACE).grow(1).min_w(0)]
             .gap(SPACE)
             .align(Align::Start),
         detail,
-        remap
+        remap_section
     ]
     .gap(SPACE)
     .w(Len::Pct(100.))

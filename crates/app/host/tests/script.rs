@@ -6069,6 +6069,7 @@ fn a_midi_file_loads_in_init_and_the_marker_walks_its_events() {
         events: vec![note(0, 60, 240), note(480, 62, 120), cc],
         division: 480,
         tracks: 2,
+        track_ends: Vec::new(),
         area: Area::WHOLE,
     };
     std::fs::write(dir.join("t.mid"), write(&smf).unwrap()).unwrap();
@@ -6117,6 +6118,7 @@ fn a_load_time_wait_chain_is_done_before_the_first_note() {
         }],
         division: 480,
         tracks: 1,
+        track_ends: Vec::new(),
         area: Area::WHOLE,
     };
     std::fs::write(dir.join("chain.mid"), write(&smf).unwrap()).unwrap();

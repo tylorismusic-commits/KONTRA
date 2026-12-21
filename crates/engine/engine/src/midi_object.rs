@@ -233,6 +233,7 @@ impl MidiObject {
         // Per track the file covers: its first and last tick, shifted.
         let mut spans = std::mem::take(&mut self.spans);
         spans.clear();
+        let mut ends: Vec<(i32, i32)> = Vec::new();
         for e in &smf.events {
             let pos = to_kontakt(e.pos).and_then(offset).unwrap_or(0);
             let len = to_kontakt(e.length.max(0)).unwrap_or(0);
@@ -240,6 +241,23 @@ impl MidiObject {
             match spans.iter_mut().find(|s| s.0 == track) {
                 Some(s) => (s.1, s.2) = (s.1.min(from), s.2.max(to)),
                 None => spans.push((track, from, to)),
+            }
+            match ends.iter_mut().find(|s| s.0 == e.track + track_by) {
+                Some(s) => s.1 = s.1.max(to),
+                None => ends.push((e.track + track_by, to)),
+            }
+        }
+        for track in 0..smf.tracks {
+            let end_tick = smf
+                .track_ends
+                .get(usize::try_from(track).unwrap_or(usize::MAX))
+                .copied()
+                .unwrap_or(0);
+            let end = to_kontakt(end_tick).and_then(offset).unwrap_or(0);
+            let track = track + track_by;
+            match ends.iter_mut().find(|s| s.0 == track) {
+                Some(s) => s.1 = s.1.max(end),
+                None => ends.push((track, end)),
             }
         }
         let overlaps = |e: &Event| {
@@ -272,6 +290,26 @@ impl MidiObject {
                 ..e
             });
         }
+        // Kontakt's MIDI object carries an end-of-track event (command 0) at
+        // each track's written end. KSP players stop walking on command 0 and
+        // read their loop length from mf_get_last(), so this preserves trailing
+        // silent beats/empty bars instead of looping after the last note-on.
+        for (track, end) in ends {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.events.push(Event {
+                id,
+                track,
+                pos: end,
+                command: 0,
+                byte1: 0,
+                byte2: 0,
+                channel: 0,
+                length: 0,
+                custom: [0; 4],
+                marks: 0,
+            });
+        }
         self.selected = None;
         self.filename = name;
         self.division = 960;
@@ -294,11 +332,12 @@ impl MidiObject {
             .0;
         let mut events = room.map(|s| s.events).unwrap_or_default();
         events.clear();
-        events.extend_from_slice(&self.events);
+        events.extend(self.events.iter().filter(|e| e.command != 0).copied());
         Some(Smf {
             events,
             division: self.division,
             tracks: self.tracks,
+            track_ends: Vec::new(),
             area,
         })
     }
@@ -323,7 +362,7 @@ impl MidiObject {
         let within = |v: i32, (a, b): (i32, i32)| (a < 0 || v >= a) && (b < 0 || v <= b);
         self.events
             .iter()
-            .filter(|e| within(e.pos, area.pos) && within(e.track, area.tracks))
+            .filter(|e| e.command != 0 && within(e.pos, area.pos) && within(e.track, area.tracks))
             .find(|e| !e.valid())
             .map_or(0, |e| e.id)
     }
@@ -476,3 +515,33 @@ impl Engine {
 }
 
 pub(crate) use MidiObject as Object;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loaded_midi_file_keeps_its_trailing_silence_as_end_marker() {
+        let mut object = MidiObject::new();
+        let smf = Smf {
+            events: vec![Event {
+                track: 0,
+                pos: 0,
+                command: 0x90,
+                byte1: 36,
+                byte2: 100,
+                length: 480,
+                ..Event::default()
+            }],
+            division: 480,
+            tracks: 1,
+            track_ends: vec![1920],
+            area: Area::WHOLE,
+        };
+        assert!(object.insert_file(smf, [0, 0, 0], Text::EMPTY));
+        object.step(Move::Last, -1);
+        let last = object.first_named(event::CURRENT).expect("sentinel");
+        assert_eq!(last.command, 0);
+        assert_eq!(last.pos, 3840, "four bars at 960 ppq, including silence");
+    }
+}
