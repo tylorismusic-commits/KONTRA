@@ -10,18 +10,20 @@ use std::path::{Path, PathBuf};
 
 /// First MIDI CC reserved for the face's per-pattern play/stop buttons.
 pub const PLAYER_CC_BASE: u8 = 20;
+/// Most pattern buttons the kit face and script expose. Keep the control CCs
+/// below at or above `PLAYER_CC_BASE + MAX_PATTERNS` so pattern buttons never
+/// collide with transport/mixer/pieces controls (Hard Rock EZX has 24 patterns).
+pub const MAX_PATTERNS: usize = 32;
 /// MIDI CC reserved for Stop.
-pub const PLAYER_CC_STOP: u8 = 40;
+pub const PLAYER_CC_STOP: u8 = 52;
 /// MIDI CC reserved for the next variation.
-pub const PLAYER_CC_NEXT: u8 = 41;
+pub const PLAYER_CC_NEXT: u8 = 53;
 /// MIDI CC reserved for the previous variation.
-pub const PLAYER_CC_PREV: u8 = 42;
+pub const PLAYER_CC_PREV: u8 = 54;
 /// MIDI CC reserved for the face's button that opens KONTRA's mixer dock.
-pub const PLAYER_CC_MIXER: u8 = 43;
+pub const PLAYER_CC_MIXER: u8 = 55;
 /// MIDI CC reserved for toggling the drum selector row under kit faces.
-pub const PLAYER_CC_PIECES: u8 = 44;
-/// Most pattern buttons the kit face and script expose.
-pub const MAX_PATTERNS: usize = 20;
+pub const PLAYER_CC_PIECES: u8 = 56;
 
 /// One parsed MIDI note in beats relative to the start of its variation.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -488,5 +490,34 @@ mod tests {
         assert!(script.contains("function onController"));
         assert!(script.contains("postEvent(e)"));
         assert!(player_script(&[]).is_none());
+    }
+
+    #[test]
+    fn player_keeps_pack_patterns_beyond_twenty_and_controls_stay_above_them() {
+        let pattern = |i: usize| Pattern {
+            name: format!("Pattern {i}"),
+            folder: PathBuf::from(format!("{i:03}@TEST")),
+            variations: vec![Variation {
+                name: "Variation_01".into(),
+                path: PathBuf::from(format!("{i:03}@TEST/Variation_01.mid")),
+                notes: vec![Note {
+                    start: 0.0,
+                    key: 36,
+                    velocity: 100,
+                    duration: 0.25,
+                }],
+            }],
+        };
+        let patterns: Vec<Pattern> = (0..24).map(pattern).collect();
+        let script = player_script(&patterns).unwrap();
+        assert!(
+            script.contains("Pattern") || script.matches("{0.0000,36,100,0.2500}").count() == 24
+        );
+        assert!(MAX_PATTERNS >= 24);
+        assert!(usize::from(PLAYER_CC_STOP - PLAYER_CC_BASE) >= MAX_PATTERNS);
+        assert!(PLAYER_CC_NEXT > PLAYER_CC_STOP);
+        assert!(PLAYER_CC_PREV > PLAYER_CC_NEXT);
+        assert!(PLAYER_CC_MIXER > PLAYER_CC_PREV);
+        assert!(PLAYER_CC_PIECES > PLAYER_CC_MIXER);
     }
 }

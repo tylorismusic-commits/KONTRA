@@ -624,7 +624,7 @@ impl View {
                 }
             }
             true
-        } else if cc >= PLAYER_CC_BASE {
+        } else if cc >= PLAYER_CC_BASE && usize::from(cc - PLAYER_CC_BASE) < MAX_PATTERNS {
             let index = usize::from(cc - PLAYER_CC_BASE);
             if index < player.patterns.len() {
                 if active {

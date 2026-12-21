@@ -147,7 +147,8 @@ fn add_midi_player(tree: &mut ui::Interface, patterns: &[Pattern]) {
     let header_h = 24.0;
     let row_h = 24.0;
     let pad = 6.0;
-    let rows = if patterns.len() > 9 { 2 } else { 1 };
+    // Up to 10 buttons per row; extra EZX pack patterns wrap onto another row.
+    let rows = patterns.len().div_ceil(10).clamp(1, 4);
     let cols = patterns.len().div_ceil(rows).max(1);
     let panel_h =
         pad + header_h + gap + rows as f64 * row_h + (rows.saturating_sub(1)) as f64 * gap + pad;

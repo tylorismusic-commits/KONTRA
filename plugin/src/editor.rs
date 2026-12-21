@@ -2228,19 +2228,21 @@ impl morf::host::View for KontraView {
                     .and_then(|p| p.face.as_ref())
                     .and_then(|f| f.tree.widgets.get(*widget))
                     .and_then(|w| match w.binding {
-                        kontra_ui_model::Binding::Cc { cc: 43 } => Some(43),
-                        kontra_ui_model::Binding::Cc { cc: 44 } => Some(44),
+                        // Keep in sync with PLAYER_CC_MIXER / PLAYER_CC_PIECES
+                        // in kontra-format-toontrack's player module.
+                        kontra_ui_model::Binding::Cc { cc: 55 } => Some(55),
+                        kontra_ui_model::Binding::Cc { cc: 56 } => Some(56),
                         _ => None,
                     });
                 if let Some(cc) = reserved {
                     match cc {
-                        43 => {
+                        55 => {
                             app.view.mixer_open = true;
                             if let Some(shown_part) = app.parts.get_mut(*part) {
                                 shown_part.mixer_expanded = true;
                             }
                         }
-                        44 => app.view.swap_tray_hidden = !app.view.swap_tray_hidden,
+                        56 => app.view.swap_tray_hidden = !app.view.swap_tray_hidden,
                         _ => {}
                     }
                     if let Some(shown_part) = app.parts.get_mut(*part)
