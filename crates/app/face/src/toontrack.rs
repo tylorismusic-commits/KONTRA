@@ -651,12 +651,13 @@ pub fn build_with_extras(
         if let Some(path) = &loaded.hit_flash_path {
             let asset = bld.image_asset(path, 1, Some((loaded.frame_w, loaded.frame_h)));
             for &key in &loaded.hit_flash_keys {
+                let [flash_dx, flash_dy] = rp.position.hit_flash_offset;
                 let mut flash = ui::Widget::new(
                     format!("hitflash_{}_{key}", rp.widget_suffix),
                     page,
                     ui::Rect {
-                        x: drum_x,
-                        y: drum_y,
+                        x: drum_x + f64::from(flash_dx),
+                        y: drum_y + f64::from(flash_dy),
                         width: dw,
                         height: dh,
                     },

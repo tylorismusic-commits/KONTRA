@@ -123,6 +123,8 @@ pub struct LayoutPosition {
     pub stand_color_correction: [i32; 3],
     pub brightness: [i32; 2],
     pub opacity: i32,
+    /// Offset of the flat EZX2 white hit-flash PNG from the drum frame.
+    pub hit_flash_offset: [i32; 2],
     pub drums: Vec<LayoutDrum>,
 }
 
@@ -227,6 +229,7 @@ fn parse_position(n: &Node, unknown: &mut Unknowns) -> LayoutPosition {
         stand_color_correction: [0, 0, 0],
         brightness: [0, 0],
         opacity: 100,
+        hit_flash_offset: [0, 0],
         drums: Vec::new(),
     };
     for c in n.children() {
@@ -967,6 +970,8 @@ fn parse_legacy_v2(
         };
         let frames = animation_frames(&kind, w, h).max(1);
         let frame_h = u64::from(h / frames).max(1);
+        let hit_flash_offset =
+            flat_hit_flash_offset(lib_dir, name, &kind, u32::try_from(frame_h).unwrap_or(h));
         // When the pack's background wingnut protrudes above the cymbal
         // frames (Pop Punk), lift cymbals with a built-in top felt/nut so it
         // covers the wingnut; packs whose artwork is already aligned (Hard
@@ -1017,6 +1022,7 @@ fn parse_legacy_v2(
             stand_color_correction: [0, 0, 0],
             brightness: [0, 0],
             opacity: 100,
+            hit_flash_offset,
             drums: vec![drum],
         });
     }
@@ -1048,6 +1054,58 @@ fn parse_legacy_v2(
         layout.positions[i].background_z = z;
     }
     (!layout.positions.is_empty()).then_some(layout)
+}
+
+/// EZX2's flat cymbal hit PNG is authored over the cymbal's settled pose,
+/// while its first main frame can be a few pixels away (Hard Rock's Crash1
+/// lifts about 9 px). Align such full-cymbal overlays to the displayed first
+/// frame by alpha centroid; small sub-pixel padding differences stay at zero.
+fn flat_hit_flash_offset(lib_dir: &Path, name: &str, kind: &str, frame_h: u32) -> [i32; 2] {
+    if !kind.eq_ignore_ascii_case("Cymbal") {
+        return [0, 0];
+    }
+    let main = read_asset_bytes(lib_dir, &format!("GraphicsV2/{name}.png"));
+    let hit = read_asset_bytes(lib_dir, &format!("GraphicsV2/{name}-hilite.png"));
+    let (Some(main), Some(hit)) = (main, hit) else {
+        return [0, 0];
+    };
+    let Some((mw, mh, mr)) = decode_png_rgba(&main) else {
+        return [0, 0];
+    };
+    let Some((hw, hh, hr)) = decode_png_rgba(&hit) else {
+        return [0, 0];
+    };
+    if mw != hw || mh < hh || hh == 0 {
+        return [0, 0];
+    }
+    let rows = frame_h.max(1).min(mh);
+    let centroid = |w: u32, rows: u32, pixels: &[u8]| -> Option<(f64, f64)> {
+        let (mut sx, mut sy, mut n) = (0.0f64, 0.0f64, 0u64);
+        for y in 0..rows.min(mh) {
+            for x in 0..w {
+                let i = ((y * w + x) * 4 + 3) as usize;
+                if pixels.get(i).is_some_and(|&a| a >= 32) {
+                    sx += f64::from(x);
+                    sy += f64::from(y);
+                    n += 1;
+                }
+            }
+        }
+        (n > 0).then(|| (sx / n as f64, sy / n as f64))
+    };
+    let (Some((mx, my)), Some((hx, hy))) = (
+        centroid(mw, rows, &mr),
+        centroid(hw, hh.min(mh), &hr),
+    ) else {
+        return [0, 0];
+    };
+    let dx = (mx - hx).round() as i32;
+    let dy = (my - hy).round() as i32;
+    if dx.abs() < 3 && dy.abs() < 3 {
+        [0, 0]
+    } else {
+        [dx, dy]
+    }
 }
 
 fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
@@ -1338,6 +1396,52 @@ mod tests {
         assert_eq!(
             gfx.resolve("Kick", 2, Some("Kick")),
             Some("GraphicsV2/Kick.png")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn flat_cymbal_hit_png_aligns_to_its_first_frame() {
+        fn clear_png(width: u32, height: u32, rect: (u32, u32, u32, u32)) -> Vec<u8> {
+            let mut out = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut out, width, height);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut w = enc.write_header().unwrap();
+                let mut pixels = vec![0u8; (width * height * 4) as usize];
+                let (x0, y0, x1, y1) = rect;
+                for y in y0..=y1 {
+                    for x in x0..=x1 {
+                        let at = ((y * width + x) * 4) as usize;
+                        pixels[at..at + 4].copy_from_slice(&[255, 255, 255, 255]);
+                    }
+                }
+                w.write_image_data(&pixels).unwrap();
+            }
+            out
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "kontra-tt-hit-offset-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("GraphicsV2")).unwrap();
+        // Frame 0 body sits at y=2..8; the hit overlay is the settled pose
+        // 6 px lower, like Hard Rock's Crash1.
+        std::fs::write(
+            dir.join("GraphicsV2/Crash1.png"),
+            clear_png(20, 20 * 21, (2, 2, 10, 8)),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("GraphicsV2/Crash1-hilite.png"),
+            clear_png(20, 20, (2, 8, 10, 14)),
+        )
+        .unwrap();
+        assert_eq!(
+            flat_hit_flash_offset(&dir, "Crash1", "Cymbal", 20),
+            [0, -6]
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
