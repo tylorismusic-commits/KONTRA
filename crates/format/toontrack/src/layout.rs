@@ -1078,6 +1078,9 @@ fn flat_hit_flash_offset(lib_dir: &Path, name: &str, kind: &str, frame_h: u32) -
     if mw != hw || mh < hh || hh == 0 {
         return [0, 0];
     }
+    // The hit PNG is exactly one frame high; prefer it over an inferred
+    // animation frame count when the main strip is a clean multiple.
+    let frame_h = if mh.is_multiple_of(hh) { hh } else { frame_h };
     let rows = frame_h.max(1).min(mh);
     let centroid = |w: u32, rows: u32, pixels: &[u8]| -> Option<(f64, f64)> {
         let (mut sx, mut sy, mut n) = (0.0f64, 0.0f64, 0u64);
@@ -1308,7 +1311,7 @@ pub fn animation_frames(kind: &str, width: u32, height: u32) -> u32 {
         return 1;
     }
     let preferred: &[u32] = match kind.to_ascii_lowercase().as_str() {
-        "cymbal" => &[21],
+        "cymbal" => &[21, 20],
         "hihat" => &[9, 5],
         "kick" => &[10],
         _ => &[21, 10, 9],
@@ -1439,6 +1442,7 @@ mod tests {
             clear_png(20, 20, (2, 8, 10, 14)),
         )
         .unwrap();
+        assert_eq!(animation_frames("Cymbal", 20, 20 * 20), 20);
         assert_eq!(
             flat_hit_flash_offset(&dir, "Crash1", "Cymbal", 20),
             [0, -6]
