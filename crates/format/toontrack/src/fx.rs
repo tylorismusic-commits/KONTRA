@@ -1164,42 +1164,63 @@ fn external_effect(
             )
         }
         "TA_AMSRMX16NONLIN" | "TA_REVPLATE" | "TA_REVROOM" => {
+            // External plugin chunks store natural units (seconds, Hz, %),
+            // unlike the legacy built-in effect rows' normalized 0..1 knobs.
             let seconds = if id == "TA_AMSRMX16NONLIN" {
                 p("decay", 2.0).clamp(0.1, 10.0)
             } else if id == "TA_REVPLATE" {
-                (0.4 + p("time", 0.5) * 3.6).clamp(0.2, 6.0)
+                p("time", 2.0).clamp(0.2, 20.0)
             } else {
-                (0.3 + p("time", 0.5) * 2.5).clamp(0.2, 5.0)
+                p("time", 2.0).clamp(0.2, 4.5)
             };
-            let high_cut_hz = if id == "TA_AMSRMX16NONLIN" {
-                (18_000.0 * 2.0f32.powf(p("high", 0.0) / 6.0)).clamp(800.0, 20_000.0)
+            let (high_cut_hz, damping) = if id == "TA_AMSRMX16NONLIN" {
+                (
+                    (18_000.0 * 2.0f32.powf(p("high", 0.0) / 6.0)).clamp(800.0, 20_000.0),
+                    0.35,
+                )
             } else if id == "TA_REVROOM" {
-                p("damping", 1500.0).clamp(500.0, 12_000.0)
+                let damp_hz = p("damping", 1500.0).clamp(30.0, 18_000.0);
+                let damping = (1.0
+                    - (damp_hz / 1500.0).ln() / (18_000.0f32 / 1500.0).ln())
+                .clamp(0.0, 1.0);
+                (p("high", 8000.0).clamp(720.0, 18_000.0), damping)
             } else {
-                (6000.0 + p("colour", 0.25).clamp(0.0, 4.0) * 3500.0).clamp(1500.0, 18_000.0)
+                let colour = p("colour", 1.0).clamp(0.25, 4.0);
+                (
+                    (6000.0 * colour).clamp(1500.0, 18_000.0),
+                    (1.0 - colour / 4.0).clamp(0.0, 1.0),
+                )
+            };
+            let (modulation_ms, modulation_hz) = if id == "TA_REVROOM" {
+                (
+                    (p("depth", 20.0) / 100.0).clamp(0.0, 1.0) * 4.0,
+                    (p("motion", 20.0) / 100.0).clamp(0.0, 1.0) * 2.0,
+                )
+            } else {
+                (0.0, 0.0)
             };
             let r = ir::Reverb {
                 seconds,
                 size: (p("size", 50.0) / 100.0).clamp(0.1, 1.0),
-                network: None,
-                damping: if id == "TA_REVROOM" { 0.7 } else { 0.35 },
+                network: (id == "TA_REVPLATE").then_some(ir::Network::Plate),
+                damping,
                 diffusion: (p("diffusion", 50.0) / 100.0).clamp(0.1, 1.0),
                 predelay_ms: p("predelay", 0.0) * 1000.0,
                 high_cut_hz,
                 low_shelf_db: 0.0,
                 stereo: 1.0,
-                modulation_ms: 0.0,
-                modulation_hz: 0.0,
+                modulation_ms,
+                modulation_hz,
             };
-            let dry = if id == "TA_AMSRMX16NONLIN" {
-                db_to_gain(p("dry", -40.0))
+            let (dry, wet) = if id == "TA_AMSRMX16NONLIN" {
+                (
+                    db_to_gain(p("dry", -40.0)),
+                    db_to_gain(p("wet", -12.0)) * db_to_gain(p("level", 0.0)),
+                )
             } else {
-                0.0
-            };
-            let wet = if id == "TA_AMSRMX16NONLIN" {
-                db_to_gain(p("wet", -12.0)) * db_to_gain(p("level", 0.0))
-            } else {
-                1.0
+                let level = (p("level", 100.0) / 100.0).clamp(0.0, 1.0);
+                let mix = (p("wet", 100.0) / 100.0).clamp(0.0, 1.0);
+                ((1.0 - mix) * level, mix * level)
             };
             Some((
                 ir::Effect {
@@ -3576,5 +3597,72 @@ mod tests {
                 .unwrap_or("")
                 .contains("external plugin")
         );
+    }
+
+    #[test]
+    fn external_reverb_chunks_use_natural_time_and_wet_level() {
+        use crate::text::parse;
+        let approx = |name: &str, got: f32, want: f32| {
+            assert!(
+                (got - want).abs() < 1e-3,
+                "{name}: got {got}, want {want}"
+            );
+        };
+        let xml = r#"<internal_representation format_version="1"><current_preset><channels><channel><slots>
+            <effect id="TA_REVPLATE"><parameters>
+                <parameter name="power" user_value="1"/>
+                <parameter name="time" user_value="1.142"/>
+                <parameter name="size" user_value="50"/>
+                <parameter name="diffusion" user_value="50"/>
+                <parameter name="colour" user_value="1"/>
+                <parameter name="wet" user_value="32.333"/>
+                <parameter name="level" user_value="100"/>
+            </parameters></effect>
+            <effect id="TA_REVROOM"><parameters>
+                <parameter name="power" user_value="1"/>
+                <parameter name="time" user_value="0.3"/>
+                <parameter name="diffusion" user_value="82.926"/>
+                <parameter name="size" user_value="50"/>
+                <parameter name="high" user_value="8000"/>
+                <parameter name="damping" user_value="1500"/>
+                <parameter name="motion" user_value="20"/>
+                <parameter name="depth" user_value="20"/>
+                <parameter name="wet" user_value="69"/>
+                <parameter name="level" user_value="100"/>
+            </parameters></effect></slots></channel></channels></current_preset></internal_representation>"#;
+        let raw = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(format!("VC2!C\x18\0\0{xml}"))
+        };
+        let other = parse(&format!("chunk 2 2\n{raw}\n")).unwrap();
+        let slot = EffectSlot {
+            slot: 0,
+            id: 6,
+            active: true,
+            sidechain: None,
+            params: Vec::new(),
+            other,
+        };
+        let chain = effect_chain(&slot);
+        assert_eq!(chain.len(), 2);
+        let (plate, _) = &chain[0];
+        let ir::EffectKind::Reverb(plate_r) = &plate.kind else {
+            panic!("expected plate reverb");
+        };
+        approx("external plate seconds", plate_r.seconds, 1.142);
+        approx("external plate wet", plate.output, 0.32333);
+        approx("external plate dry", plate.dry, 0.67667);
+        approx("external plate high cut", plate_r.high_cut_hz, 6000.0);
+        assert_eq!(plate_r.network, Some(ir::Network::Plate));
+        let (room, _) = &chain[1];
+        let ir::EffectKind::Reverb(room_r) = &room.kind else {
+            panic!("expected room reverb");
+        };
+        approx("external room seconds", room_r.seconds, 0.3);
+        approx("external room wet", room.output, 0.69);
+        approx("external room dry", room.dry, 0.31);
+        approx("external room high cut", room_r.high_cut_hz, 8000.0);
+        approx("external room modulation ms", room_r.modulation_ms, 0.8);
+        approx("external room modulation hz", room_r.modulation_hz, 0.4);
     }
 }
